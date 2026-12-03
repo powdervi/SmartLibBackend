@@ -43,7 +43,7 @@ public enum ErrorCode {
     // Cards
     CARD_NOT_FOUND(HttpStatus.NOT_FOUND, "Card not found"),
 
-    // Card issue + operation journal (M2 draft, docs/contracts/REST_API_CONTRACT_M2_DRAFT.md)
+    // Card issue + operation journal (docs/contracts/REST_API_CONTRACT_M2_APPROVED.md v1.0)
     STUDENT_ALREADY_HAS_CARD(HttpStatus.CONFLICT, "Student already has a current card (pending, issued or unknown)"),
     CARD_NOT_BLANK(HttpStatus.CONFLICT, "The card in the reader is not blank"),
     CARD_PROFILE_NOT_ENCODABLE(HttpStatus.UNPROCESSABLE_CONTENT, "Student data cannot be written to the card"),
@@ -54,10 +54,8 @@ public enum ErrorCode {
             "The card operation failed and was not applied; use a new idempotency key to try again"),
     CARD_OPERATION_UNKNOWN(HttpStatus.BAD_GATEWAY,
             "The card may or may not have applied the operation; reconcile it before trying again"),
-    RECONCILIATION_CONFIRMATION_REQUIRED(HttpStatus.CONFLICT,
-            "The card is blank: confirm it is the same physical card to record the operation as not applied"),
 
-    // Card PIN session (M2 draft)
+    // Card PIN session (contract M2 v1.0)
     CARD_NOT_ISSUED(HttpStatus.CONFLICT, "The card has not been issued"),
     CARD_PIN_INCORRECT(HttpStatus.UNPROCESSABLE_CONTENT, "Incorrect PIN"),
     CARD_PIN_BLOCKED(HttpStatus.CONFLICT, "The card PIN is blocked; it must be unblocked with the PUK"),

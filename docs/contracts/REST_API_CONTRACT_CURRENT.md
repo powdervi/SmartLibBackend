@@ -2,7 +2,7 @@
 
 > **Phiên bản:** 2026-12-03, sau commit sửa BUG-02. **Nguồn:** source Spring Boot (controller, DTO record, `SecurityConfig`, `ErrorCode`, `GlobalExceptionHandler`). Mẫu JSON lấy từ lần chạy thật trên máy dev ngày 03/12 (dữ liệu hư cấu).
 > Tài liệu này mô tả **đúng code hiện có**, không phải catalog mục tiêu của Master Spec §5. Endpoint chưa có: books, loans, wallet…
-> **M2 (03/12):** `POST /cards/issue`, `POST /cards/operations/{id}/reconcile`, `POST /card-sessions/{id}/verify-pin`, `GET /card-sessions/{id}/profile` và `error.details` đã có trong code nhưng là **DRAFT chưa duyệt**: xem `REST_API_CONTRACT_M2_DRAFT.md`.
+> **M2 (03/12):** `POST /cards/issue`, `POST /cards/operations/{id}/reconcile`, `POST /card-sessions/{id}/verify-pin`, `GET /card-sessions/{id}/profile` và `error.details`: xem **`REST_API_CONTRACT_M2_APPROVED.md` (M2 v1.0, APPROVED / FROZEN)**. Bản `REST_API_CONTRACT_M2_DRAFT.md` chỉ còn là lịch sử.
 
 ## 0. Quy ước chung
 

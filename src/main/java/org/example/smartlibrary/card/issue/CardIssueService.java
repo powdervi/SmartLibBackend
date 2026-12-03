@@ -1,13 +1,12 @@
 package org.example.smartlibrary.card.issue;
 
 import lombok.extern.slf4j.Slf4j;
-import org.example.smartlibrary.card.entity.CardIssuanceStatus;
 import org.example.smartlibrary.card.entity.CardOperationType;
-import org.example.smartlibrary.card.issue.IssueCardResponse.PukDelivery;
 import org.example.smartlibrary.card.issue.IssueJournal.View;
 import org.example.smartlibrary.cardgateway.apdu.CardCommandException;
 import org.example.smartlibrary.cardgateway.apdu.StatusWordMapper;
 import org.example.smartlibrary.cardgateway.apdu.StatusWords;
+import org.example.smartlibrary.cardgateway.codec.CardProfile;
 import org.example.smartlibrary.cardgateway.codec.CardSecret;
 import org.example.smartlibrary.cardgateway.codec.ChipState;
 import org.example.smartlibrary.cardgateway.codec.ChipStatus;
@@ -17,6 +16,7 @@ import org.example.smartlibrary.cardgateway.service.CardErrors;
 import org.example.smartlibrary.cardgateway.service.CardGateway;
 import org.example.smartlibrary.cardgateway.session.CardSessionManager;
 import org.example.smartlibrary.cardgateway.transport.CardTransportException;
+import org.example.smartlibrary.common.api.FieldViolation;
 import org.example.smartlibrary.exception.BusinessException;
 import org.example.smartlibrary.exception.ErrorCode;
 import org.example.smartlibrary.student.entity.Student;
@@ -25,7 +25,6 @@ import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,18 +34,19 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * ISSUE_CARD use case (Master Spec §9.3), on a card session the ADMIN opened on a BLANK card:
+ * ISSUE_CARD use case (Master Spec §9.3, REST contract M2 v1.0), on a card session the ADMIN opened on a BLANK card:
  * <ol>
- *   <li>validate (student, profile bytes, no current card, session owner) and read GET_STATUS: must be BLANK —
+ *   <li>validate (expiry, student profile bytes, session owner, no current card) and read GET_STATUS: must be BLANK —
  *       nothing is journaled if any of this fails;</li>
- *   <li>DB tx: card PENDING (new CardID) + operation PREPARED; generate the PUK;</li>
+ *   <li>DB tx: card PENDING (new CardID) + operation PREPARED;</li>
  *   <li>one PC/SC exclusive unit: GET_STATUS (still BLANK) → DB tx IN_FLIGHT → ISSUE_CARD → GET_STATUS read-back;</li>
  *   <li>DB tx: SUCCEEDED/ISSUED (9000), FAILED (error SW, or not sent) or UNKNOWN (no status word after the
  *       command may have reached the card).</li>
  * </ol>
- * No DB transaction is open during card I/O and the card is never assumed rolled back. ISSUE_CARD is sent at most
- * once per operation: a retry with the same {@code idempotencyKey} replays the journaled result, UNKNOWN is settled
- * only by {@link #reconcile} (GET_STATUS), never by resending.
+ * The PIN (student) and PUK (Android ADMIN app) come from the request (M2-D2), are wiped after use and are never
+ * stored, logged or returned. No DB transaction is open during card I/O and the card is never assumed rolled back.
+ * ISSUE_CARD is sent at most once per operation; UNKNOWN is settled only by {@link #reconcile} with evidence from
+ * the chip (same CardID, not BLANK), never by resending (M2-D10).
  *
  * <p>Single backend instance assumed: "in progress" is tracked in memory per idempotency key.
  */
@@ -54,32 +54,27 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class CardIssueService {
 
-    private static final IssuePolicy POLICY = IssuePolicy.DEFAULT;
-
     private final IssueJournal journal;
     private final CardSessionManager sessions;
     private final CardGateway gateway;
     private final StudentRepository students;
-    private final PukGenerator pukGenerator;
-    private final PukEscrow escrow;
     private final CardIssueProperties properties;
+    private final IssuePolicy policy;
     private final Clock clock;
     private final Set<String> inProgress = ConcurrentHashMap.newKeySet();
 
     public CardIssueService(IssueJournal journal, CardSessionManager sessions, CardGateway gateway,
-                            StudentRepository students, PukGenerator pukGenerator, PukEscrow escrow,
-                            CardIssueProperties properties, Clock clock) {
+                            StudentRepository students, CardIssueProperties properties, Clock clock) {
         this.journal = journal;
         this.sessions = sessions;
         this.gateway = gateway;
         this.students = students;
-        this.pukGenerator = pukGenerator;
-        this.escrow = escrow;
         this.properties = properties;
+        this.policy = properties.policy().toIssuePolicy();
         this.clock = clock;
     }
 
-    /** First issue (201) or replay of the same idempotency key (200, {@code replayed=true}). Wipes {@code request.pin()}. */
+    /** First issue (201) or replay of the same idempotency key (200, {@code replayed=true}). Wipes PIN and PUK. */
     public IssueCardResponse issue(IssueCardRequest request, long actorUserId, String username) {
         try {
             claim(request.idempotencyKey());
@@ -94,15 +89,17 @@ public class CardIssueService {
             }
         } finally {
             Arrays.fill(request.pin(), '\0');
+            Arrays.fill(request.puk(), '\0');
         }
     }
 
     /**
      * Settles an UNKNOWN (or interrupted IN_FLIGHT) issue by reading GET_STATUS through {@code sessionId}. Sends no
-     * write command. Already-settled operations are returned as they are.
+     * write command. Only a chip that is not BLANK and reports the operation's CardID settles it (RECONCILED).
+     * Anything else (BLANK, another CardID) leaves it UNKNOWN: a blank card cannot prove it is the card that received
+     * the command, so the student's slot is not freed and ISSUE_CARD is not resent (M2-D10).
      */
-    public IssueCardResponse reconcile(long operationId, ReconcileIssueRequest request, long actorUserId,
-                                       String username) {
+    public IssueCardResponse reconcile(long operationId, ReconcileIssueRequest request, String username) {
         View view = journal.load(operationId);
         if (view.type() != CardOperationType.ISSUE_CARD) {
             throw new BusinessException(ErrorCode.CARD_OPERATION_NOT_FOUND);
@@ -112,41 +109,34 @@ public class CardIssueService {
             view = settleAbandoned(journal.load(operationId));
             switch (view.status()) {
                 case SUCCEEDED, RECONCILED -> {
-                    return response(view, true, puk(view, actorUserId), List.of(), null);
+                    return response(view, true, null);
                 }
                 case FAILED -> throw failed(view);
                 default -> { }   // UNKNOWN: read the card below
             }
             ChipStatus observed = CardErrors.translateRead(() ->
                     sessions.use(request.sessionId(), username, (apdu, session) -> gateway.readStatus(apdu)));
-            if (observed.state() != ChipState.BLANK && view.cardUid().equals(observed.cardUid())) {
+            if (matches(observed, view.cardUid())) {
                 View settled = journal.reconcileApplied(operationId, observed);
                 log.info("Card operation {} reconciled: ISSUE_CARD applied (card {})", operationId, settled.cardUid());
-                return response(settled, true, puk(settled, actorUserId), List.of(), chip(observed));
+                return response(settled, true, chip(observed));
             }
-            if (observed.state() == ChipState.BLANK) {
-                if (!request.confirmed()) {
-                    throw new BusinessException(ErrorCode.RECONCILIATION_CONFIRMATION_REQUIRED,
-                            ErrorCode.RECONCILIATION_CONFIRMATION_REQUIRED.getDefaultMessage(),
-                            Map.of("operationId", operationId));
-                }
-                View settled = journal.reconcileNotApplied(operationId, observed);
-                escrow.discard(operationId);
-                log.info("Card operation {} reconciled: ISSUE_CARD not applied (card still blank)", operationId);
-                return response(settled, true, null, List.of(), chip(observed));
-            }
-            throw new BusinessException(ErrorCode.CARD_MISMATCH,
-                    "The card in the reader is not the card of this operation", Map.of("operationId", operationId));
+            String message = observed.state() == ChipState.BLANK
+                    ? "The card is BLANK: it cannot be proven to be the card of this operation, which stays UNKNOWN"
+                    : "The card in the reader is not the card of this operation, which stays UNKNOWN";
+            throw new BusinessException(ErrorCode.CARD_MISMATCH, message,
+                    Map.of("operationId", operationId, "observedState", observed.state().name()));
         } finally {
             inProgress.remove(view.idempotencyKey());
         }
     }
 
     private IssueCardResponse issueNew(IssueCardRequest request, long actorUserId, String username) {
-        LocalDate expiresOn = validateExpiry(request.expiresOn());
+        LocalDate today = LocalDate.now(clock.withZone(properties.zone()));
+        LocalDate expiresOn = validateExpiry(request.expiresOn(), today);
         Student student = students.findById(request.studentId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.STUDENT_NOT_FOUND));
-        IssueProfiles.Draft draft = IssueProfiles.build(student, expiresOn);
+        CardProfile profile = IssueProfiles.build(student, expiresOn, today);
         sessions.readerName(request.sessionId(), username);   // 404 for a missing or foreign session, no APDU
         if (journal.studentHasCurrentCard(student.getId())) {
             throw new BusinessException(ErrorCode.STUDENT_ALREADY_HAS_CARD);
@@ -157,9 +147,7 @@ public class CardIssueService {
         requireBlank(before);
 
         View prepared = journal.prepare(request.idempotencyKey(), student.getId(), actorUserId, expiresOn);
-        char[] puk = pukGenerator.next();
-        try (CardSecret pinSecret = CardSecret.pin(request.pin()); CardSecret pukSecret = CardSecret.puk(puk)) {
-            escrow.hold(prepared.operationId(), actorUserId, puk);
+        try (CardSecret pin = CardSecret.pin(request.pin()); CardSecret puk = CardSecret.puk(request.puk())) {
             Attempt attempt = new Attempt();
             try {
                 sessions.use(request.sessionId(), username, (apdu, session) -> {
@@ -167,8 +155,7 @@ public class CardIssueService {
                     journal.markInFlight(prepared.operationId());
                     attempt.sent = true;
                     session.clearPinVerified();
-                    attempt.sw = gateway.issueCard(apdu, prepared.cardUid(), pinSecret, pukSecret, POLICY,
-                            draft.profile());
+                    attempt.sw = gateway.issueCard(apdu, prepared.cardUid(), pin, puk, policy, profile);
                     if (attempt.sw == StatusWords.SUCCESS) {
                         try {
                             attempt.after = gateway.readStatus(apdu);
@@ -183,22 +170,18 @@ public class CardIssueService {
                     return null;
                 });
             } catch (RuntimeException ex) {
-                return onException(prepared, attempt, ex, draft, actorUserId, puk);
+                return onException(prepared, attempt, ex);
             }
-            return onStatusWord(prepared, attempt, draft, actorUserId, puk, request.sessionId(), username);
-        } finally {
-            Arrays.fill(puk, '\0');
+            return onStatusWord(prepared, attempt, request.sessionId(), username);
         }
     }
 
     /** The unit returned normally, so ISSUE_CARD was sent and a status word came back. */
-    private IssueCardResponse onStatusWord(View prepared, Attempt attempt, IssueProfiles.Draft draft,
-                                           long actorUserId, char[] puk, String sessionId, String username) {
+    private IssueCardResponse onStatusWord(View prepared, Attempt attempt, String sessionId, String username) {
         long opId = prepared.operationId();
         if (attempt.sw != StatusWords.SUCCESS) {
             String sw = String.format("%04X", attempt.sw);
             journal.failRejected(opId, sw, "ISSUE_CARD SW=" + sw + " (" + StatusWordMapper.classify(attempt.sw) + ")");
-            escrow.discard(opId);
             log.warn("Card operation {}: ISSUE_CARD rejected by the card, SW={}", opId, sw);
             Map<String, Object> details = Map.of("operationId", opId, "sw", sw);
             if (attempt.sw == StatusWords.CONDITIONS_NOT_SATISFIED) {
@@ -208,22 +191,21 @@ public class CardIssueService {
                     ErrorCode.CARD_COMMAND_REJECTED.getDefaultMessage() + " (ISSUE_CARD, SW=" + sw + ")", details);
         }
         if (attempt.after != null && !matches(attempt.after, prepared.cardUid())) {
-            // 9000 but the chip does not show ACTIVE with our CardID: do not guess, keep the slot and reconcile.
+            // 9000 but the chip does not show our CardID: do not guess, keep the slot and reconcile.
             markUnknown(opId, "ISSUE_CARD 9000 but read-back shows state " + attempt.after.state()
                     + " and another CardID");
             closeQuietly(sessionId, username);
             throw unknown(prepared);
         }
-        return succeed(prepared, attempt.after, draft, actorUserId, puk);
+        return succeed(prepared, attempt.after);
     }
 
-    private IssueCardResponse onException(View prepared, Attempt attempt, RuntimeException ex,
-                                          IssueProfiles.Draft draft, long actorUserId, char[] puk) {
+    private IssueCardResponse onException(View prepared, Attempt attempt, RuntimeException ex) {
         long opId = prepared.operationId();
         if (attempt.sw != null && attempt.sw == StatusWords.SUCCESS) {
             // 9000 received, only the read-back was lost: the issue IS applied.
             log.warn("Card operation {}: ISSUE_CARD 9000, read-back lost ({})", opId, describe(ex));
-            return succeed(prepared, null, draft, actorUserId, puk);
+            return succeed(prepared, null);
         }
         boolean mayHaveReachedCard = attempt.sent
                 && !(ex instanceof CardTransportException transport
@@ -235,7 +217,6 @@ public class CardIssueService {
             throw unknown(prepared);
         }
         journal.failNotSent(opId, describe(ex));
-        escrow.discard(opId);
         log.info("Card operation {}: ISSUE_CARD not sent ({})", opId, describe(ex));
         if (ex instanceof BusinessException business) {
             throw withOperation(business, opId);
@@ -250,21 +231,20 @@ public class CardIssueService {
         throw ex;
     }
 
-    private IssueCardResponse succeed(View prepared, ChipStatus after, IssueProfiles.Draft draft, long actorUserId,
-                                      char[] puk) {
+    private IssueCardResponse succeed(View prepared, ChipStatus after) {
         View done;
         try {
             done = journal.succeed(prepared.operationId(), after);
         } catch (RuntimeException dbFailure) {
             // The chip IS issued; only the journal update failed. The operation stays IN_FLIGHT, which a replay turns
-            // into UNKNOWN for reconciliation. The PUK stays in the replay window.
+            // into UNKNOWN for reconciliation. The card is never assumed rolled back.
             log.error("Card operation {}: ISSUE_CARD applied (9000) but the journal could not be updated",
                     prepared.operationId(), dbFailure);
             throw unknown(prepared);
         }
         log.info("Card operation {}: card {} issued to student {}", done.operationId(), done.cardUid(),
                 done.studentId());
-        return response(done, false, new String(puk), draft.truncatedFields(), chip(after));
+        return response(done, false, chip(after));
     }
 
     private IssueCardResponse replay(View view, IssueCardRequest request, long actorUserId) {
@@ -274,7 +254,7 @@ public class CardIssueService {
         }
         view = settleAbandoned(view);
         return switch (view.status()) {
-            case SUCCEEDED, RECONCILED -> response(view, true, puk(view, actorUserId), List.of(), null);
+            case SUCCEEDED, RECONCILED -> response(view, true, null);
             case FAILED -> throw failed(view);
             default -> throw unknown(view);
         };
@@ -286,10 +266,7 @@ public class CardIssueService {
      */
     private View settleAbandoned(View view) {
         return switch (view.status()) {
-            case PREPARED -> {
-                escrow.discard(view.operationId());
-                yield journal.failNotSent(view.operationId(), "request ended before ISSUE_CARD was sent");
-            }
+            case PREPARED -> journal.failNotSent(view.operationId(), "request ended before ISSUE_CARD was sent");
             case IN_FLIGHT -> journal.markUnknown(view.operationId(),
                     "request ended after ISSUE_CARD may have been sent");
             default -> view;
@@ -305,11 +282,13 @@ public class CardIssueService {
         }
     }
 
-    private LocalDate validateExpiry(LocalDate expiresOn) {
-        LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
-        if (!expiresOn.isAfter(today) || expiresOn.isAfter(today.plusYears(properties.maxValidityYears()))) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "expiresOn must be after today and at most " + properties.maxValidityYears() + " years ahead");
+    /** M2-D7: after today and at most {@code maxValidityYears} ahead, both in the configured zone (Asia/Ho_Chi_Minh). */
+    private LocalDate validateExpiry(LocalDate expiresOn, LocalDate today) {
+        LocalDate latest = today.plusYears(properties.maxValidityYears());
+        if (!expiresOn.isAfter(today) || expiresOn.isAfter(latest)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ErrorCode.VALIDATION_FAILED.getDefaultMessage(),
+                    Map.of(), List.of(new FieldViolation("expiresOn",
+                    "must be after " + today + " and not after " + latest + " (" + properties.zone() + ")")));
         }
         return expiresOn;
     }
@@ -327,22 +306,14 @@ public class CardIssueService {
         }
     }
 
+    /** Evidence that ISSUE_CARD of this operation is on the chip: not BLANK and the operation's CardID. */
     private static boolean matches(ChipStatus status, String cardUid) {
         return status != null && status.state() != ChipState.BLANK && cardUid.equals(status.cardUid());
     }
 
-    private String puk(View view, long actorUserId) {
-        return escrow.peek(view.operationId(), actorUserId).orElse(null);
-    }
-
-    private IssueCardResponse response(View v, boolean replayed, String puk, List<String> truncated,
-                                       IssueCardResponse.Chip chip) {
-        PukDelivery delivery = v.issuanceStatus() != CardIssuanceStatus.ISSUED
-                ? PukDelivery.NONE
-                : puk == null ? PukDelivery.UNAVAILABLE : replayed ? PukDelivery.REPLAY : PukDelivery.FIRST;
+    private static IssueCardResponse response(View v, boolean replayed, IssueCardResponse.Chip chip) {
         return new IssueCardResponse(v.operationId(), v.status(), v.cardId(), v.cardUid(), v.studentId(),
-                v.issuanceStatus(), v.managementStatus(), v.expiresOn(), v.issuedAt(),
-                delivery == PukDelivery.NONE ? null : puk, delivery, truncated, replayed, chip);
+                v.issuanceStatus(), v.managementStatus(), v.expiresOn(), v.issuedAt(), replayed, chip);
     }
 
     private IssueCardResponse.Chip chip(ChipStatus status) {
@@ -373,7 +344,7 @@ public class CardIssueService {
     private static BusinessException withOperation(BusinessException ex, long operationId) {
         Map<String, Object> details = new LinkedHashMap<>(ex.getDetails());
         details.put("operationId", operationId);
-        return new BusinessException(ex.getErrorCode(), ex.getMessage(), details);
+        return new BusinessException(ex.getErrorCode(), ex.getMessage(), details, ex.getFieldErrors());
     }
 
     private void closeQuietly(String sessionId, String username) {

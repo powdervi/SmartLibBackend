@@ -37,10 +37,15 @@ app:
       idle-timeout: 2m
       sweep-interval: 30s
     issue:
-      # The generated PUK is kept IN MEMORY only (never MySQL) for this long, so a retried request with the same
-      # idempotency key (lost HTTP response) or a reconciliation can show it again to the same ADMIN. 0 = show once.
-      puk-replay-window: 10m
+      # M2-D7: expiresOn must be after today and at most max-validity-years ahead, "today" in this zone.
       max-validity-years: 10
+      zone: Asia/Ho_Chi_Minh
+      # M2-D6: borrowing policy written by ISSUE_CARD. Defaults = APDU Contract 3.1 (05 0E 07D0 0000C350).
+      policy:
+        max-books: 5
+        loan-days: 14
+        fine-per-day-vnd: 2000
+        debt-threshold-vnd: 50000
   bootstrap:
     # One-off creation of the first ADMIN account. Enable only on an empty users table, with
     # SMARTLIB_ADMIN_USERNAME / SMARTLIB_ADMIN_PASSWORD set, then disable again.

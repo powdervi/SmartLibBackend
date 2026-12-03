@@ -32,7 +32,8 @@ import java.util.function.Supplier;
  *      │                          ├─ non-9000 SW ─► FAILED  REJECTED    (card FAILED, slot freed)
  *      │                          ├─ NOT_SENT ────► FAILED  NOT_SENT    (card FAILED)
  *      │                          └─ lost reply ──► UNKNOWN             (card UNKNOWN, slot kept)
- *      └─ never sent ─► FAILED NOT_SENT                  UNKNOWN ─reconcile─► RECONCILED (ISSUED) | FAILED NOT_APPLIED
+ *      └─ never sent ─► FAILED NOT_SENT                  UNKNOWN ─reconcile (same CardID ACTIVE)─► RECONCILED (ISSUED)
+ *                                                         UNKNOWN stays UNKNOWN without that evidence (M2-D10)
  * </pre>
  * {@code NOT_SENT} is stored as status FAILED with a {@code NOT_SENT:} reason prefix (schema enum has no NOT_SENT).
  */
@@ -146,18 +147,6 @@ public class IssueJournal {
             Instant now = clock.instant();
             op.reconcileApplied(now);
             card.markIssued(now);
-            record(card, observed, now);
-            return view(op, card);
-        });
-    }
-
-    public View reconcileNotApplied(long operationId, ChipStatus observed) {
-        return inTx(() -> {
-            CardOperation op = operation(operationId);
-            Card card = card(op);
-            Instant now = clock.instant();
-            op.reconcileNotApplied(now);
-            card.markFailed();
             record(card, observed, now);
             return view(op, card);
         });

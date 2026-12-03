@@ -33,13 +33,13 @@ import tools.jackson.databind.json.JsonMapper;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -59,10 +59,11 @@ class CardIssueIntegrationTest {
 
     private static final String ADMIN = "ci-admin";
     private static final String PIN = "908172";
+    private static final String PUK = "56473829";
     private static final String UID = "A1B2C3D4E5F60718";
     private static final String UID2 = "B1B2C3D4E5F60719";
     private static final String BLANK = "00 03 05 0000000000000000 9000";
-    private static final LocalDate EXPIRES = LocalDate.now().plusYears(4);
+    private static final LocalDate EXPIRES = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusYears(4);
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @TestConfiguration
@@ -110,7 +111,7 @@ class CardIssueIntegrationTest {
     }
 
     @Test
-    void issue_onBlankCard_journalsSucceeded_returnsPukOnce_andReplayNeverResends(CapturedOutput output) throws Exception {
+    void issue_onBlankCard_writesTheRequestPuk_journalsSucceeded_neverReturnsSecrets_andReplayNeverResends(CapturedOutput output) throws Exception {
         ((FixedCardIdGenerator) cardIds).willReturn(UID);
         String sessionId = openSession(BLANK);
         fake.respond(BLANK).respond(BLANK).respond("9000").respond(active(UID));
@@ -124,12 +125,12 @@ class CardIssueIntegrationTest {
                 .andExpect(jsonPath("$.data.issuanceStatus").value("ISSUED"))
                 .andExpect(jsonPath("$.data.managementStatus").value("ACTIVE"))
                 .andExpect(jsonPath("$.data.expiresOn").value(EXPIRES.toString()))
-                .andExpect(jsonPath("$.data.puk").value(matchesPattern("^[0-9]{8}$")))
-                .andExpect(jsonPath("$.data.pukDelivery").value("FIRST"))
+                .andExpect(jsonPath("$.data.puk").doesNotExist())
+                .andExpect(jsonPath("$.data.pukDelivery").doesNotExist())
+                .andExpect(jsonPath("$.data.truncatedFields").doesNotExist())
                 .andExpect(jsonPath("$.data.replayed").value(false))
                 .andExpect(jsonPath("$.data.chip.appletState").value("ACTIVE"))
                 .andExpect(jsonPath("$.data.chip.pinTriesLeft").value(3)));
-        String puk = body.path("data").path("puk").asString();
         long operationId = body.path("data").path("operationId").asLong();
 
         // One SELECT at open; the issue unit is GET_STATUS → ISSUE_CARD → GET_STATUS with no SELECT, in ONE exclusive unit.
@@ -144,14 +145,14 @@ class CardIssueIntegrationTest {
                 "BEGIN", "APDU", "END",                  // fail-fast BLANK check
                 "BEGIN", "APDU", "APDU", "APDU", "END"); // guard + ISSUE_CARD + read-back
 
-        // 131-byte payload: CardID, PIN slot, the PUK returned to the client, default policy.
+        // 131-byte payload: CardID, PIN slot, the PUK from the request, default policy.
         byte[] apdu = HexFormat.of().parseHex(sent.get(4));
         assertThat(apdu).hasSize(5 + 131);
         byte[] payload = Arrays.copyOfRange(apdu, 5, apdu.length);
         assertThat(HexFormat.of().withUpperCase().formatHex(payload, 0, 8)).isEqualTo(UID);
         assertThat(payload[8]).isEqualTo((byte) 6);
         assertThat(new String(payload, 9, 6, StandardCharsets.US_ASCII)).isEqualTo(PIN);
-        assertThat(new String(payload, 15, 8, StandardCharsets.US_ASCII)).isEqualTo(puk);
+        assertThat(new String(payload, 15, 8, StandardCharsets.US_ASCII)).isEqualTo(PUK);
         assertThat(HexFormat.of().withUpperCase().formatHex(payload, 23, 31)).isEqualTo("050E07D00000C350");
 
         Map<String, Object> op = jdbc.queryForMap("SELECT * FROM card_operations WHERE id = ?", operationId);
@@ -173,13 +174,12 @@ class CardIssueIntegrationTest {
                 .andExpect(jsonPath("$.data.cardId").value(((Number) card.get("id")).longValue()));
         int sentBefore = fake.sentHex().size();
 
-        // Lost response → client retries with the same key: same result, PUK again (replay window), no APDU.
+        // Lost response → client retries with the same key: same result, no secret, no APDU.
         issue("key-success-0001", student.getId(), sessionId, PIN)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.replayed").value(true))
                 .andExpect(jsonPath("$.data.operationId").value(operationId))
-                .andExpect(jsonPath("$.data.puk").value(puk))
-                .andExpect(jsonPath("$.data.pukDelivery").value("REPLAY"));
+                .andExpect(jsonPath("$.data.puk").doesNotExist());
         // Same key, different request (other student) or other ADMIN: refused.
         Student other = data.student("CI0002", "Other");
         issue("key-success-0001", other.getId(), sessionId, PIN)
@@ -199,7 +199,8 @@ class CardIssueIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("STUDENT_ALREADY_HAS_CARD"));
         assertThat(fake.sentHex()).hasSize(sentBefore);
 
-        assertThat(output.getAll()).doesNotContain(PIN).doesNotContain(puk);
+        assertThat(output.getAll()).doesNotContain(PIN).doesNotContain(PUK);
+        assertThat(body.toString()).doesNotContain(PIN).doesNotContain(PUK);
     }
 
     @Test
@@ -257,8 +258,6 @@ class CardIssueIntegrationTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.error.code").value("CARD_OPERATION_UNKNOWN")))
                 .path("error").path("details").path("operationId").asLong();
-        String puk = new String(Arrays.copyOfRange(HexFormat.of().parseHex(lastIssueApdu()), 5 + 15, 5 + 23),
-                StandardCharsets.US_ASCII);
 
         assertThat(jdbc.queryForObject("SELECT status FROM card_operations WHERE id = ?", String.class, operationId))
                 .isEqualTo("UNKNOWN");
@@ -282,26 +281,25 @@ class CardIssueIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("STUDENT_ALREADY_HAS_CARD"));
 
         fake.respond(active(UID));
-        reconcile(operationId, second, null)
+        reconcile(operationId, second)
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.operationStatus").value("RECONCILED"))
                 .andExpect(jsonPath("$.data.issuanceStatus").value("ISSUED"))
-                .andExpect(jsonPath("$.data.puk").value(puk))
-                .andExpect(jsonPath("$.data.pukDelivery").value("REPLAY"));
+                .andExpect(jsonPath("$.data.puk").doesNotExist());
         assertThat(fake.sentHex().stream().filter(hex -> hex.startsWith("80010000")).count()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT issuance_status FROM cards WHERE card_uid = ?", String.class, UID))
                 .isEqualTo("ISSUED");
 
         // Reconciling again is idempotent: no APDU.
         int sentAfter = fake.sentHex().size();
-        reconcile(operationId, second, null).andExpect(status().isOk())
+        reconcile(operationId, second).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.operationStatus").value("RECONCILED"));
         assertThat(fake.sentHex()).hasSize(sentAfter);
     }
 
     @Test
-    void unknownIssue_onABlankCard_needsSameCardConfirmation_thenIsRecordedNotApplied() throws Exception {
+    void unknownIssue_onABlankCard_staysUnknown_keepsTheSlot_andIsNeverResent_evenWithAClientConfirmation() throws Exception {
         ((FixedCardIdGenerator) cardIds).willReturn(UID);
         String sessionId = openSession(BLANK);
         fake.respond(BLANK).respond(BLANK)
@@ -310,23 +308,30 @@ class CardIssueIntegrationTest {
                 .andExpect(status().isBadGateway()))
                 .path("error").path("details").path("operationId").asLong();
 
+        // M2-D10: a BLANK card cannot prove it is the card that received ISSUE_CARD. A client "confirmation" flag
+        // (from the old draft) is ignored: the operation stays UNKNOWN, the student keeps the slot, nothing is resent.
         String second = openSession(BLANK);
         fake.respond(BLANK);
-        reconcile(operationId, second, null)
+        reconcileRaw(operationId, "{\"sessionId\":\"" + second + "\",\"sameCardConfirmed\":true}")
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("RECONCILIATION_CONFIRMATION_REQUIRED"));
+                .andExpect(jsonPath("$.error.code").value("CARD_MISMATCH"))
+                .andExpect(jsonPath("$.error.details.operationId").value(operationId))
+                .andExpect(jsonPath("$.error.details.observedState").value("BLANK"));
+        fake.respond(active("0102030405060708"));
+        reconcile(operationId, second)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CARD_MISMATCH"))
+                .andExpect(jsonPath("$.error.details.observedState").value("ACTIVE"));
+
         assertThat(jdbc.queryForObject("SELECT status FROM card_operations WHERE id = ?", String.class, operationId))
                 .isEqualTo("UNKNOWN");
-
-        fake.respond(BLANK);
-        reconcile(operationId, second, true)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.operationStatus").value("FAILED"))
-                .andExpect(jsonPath("$.data.issuanceStatus").value("FAILED"))
-                .andExpect(jsonPath("$.data.pukDelivery").value("NONE"))
-                .andExpect(jsonPath("$.data.puk").doesNotExist());
-        assertThat(jdbc.queryForObject("SELECT failure_reason FROM card_operations WHERE id = ?", String.class,
-                operationId)).startsWith("NOT_APPLIED");
+        Map<String, Object> card = jdbc.queryForMap("SELECT * FROM cards WHERE card_uid = ?", UID);
+        assertThat(card).containsEntry("issuance_status", "UNKNOWN");
+        assertThat(((Number) card.get("current_student_id")).longValue()).isEqualTo(student.getId());
+        assertThat(fake.sentHex().stream().filter(hex -> hex.startsWith("80010000")).count()).isEqualTo(1);
+        issue("key-blankrec-02", student.getId(), second, PIN)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("STUDENT_ALREADY_HAS_CARD"));
     }
 
     @Test
@@ -374,28 +379,48 @@ class CardIssueIntegrationTest {
     }
 
     @Test
-    void profileBytes_nfcUtf8CutOnCharacterBoundary_dobEmptyIsZeros_andTruncationIsReported() throws Exception {
+    void profileBytes_areNfcUtf8_dobIsBcd_andExpiryIsBcd() throws Exception {
         ((FixedCardIdGenerator) cardIds).willReturn(UID);
-        String longName = Normalizer.normalize("Nguyễn Thị Phương Thảo Hoàng Ngọc Diễm Quỳnh Trang", Normalizer.Form.NFD);
-        Student vn = studentRepository.saveAndFlush(Student.create("CI0099", longName, null, "Khoa Công nghệ thông tin K65", null));
+        String nfdName = Normalizer.normalize("Đặng Thị Thuỷ Tiên", Normalizer.Form.NFD);
+        Student vn = studentRepository.saveAndFlush(Student.create("CI0099", nfdName, LocalDate.of(2004, 12, 3),
+                "CNTT K65", null));
         String sessionId = openSession(BLANK);
         fake.respond(BLANK).respond(BLANK).respond("9000").respond(active(UID));
 
-        issue("key-profile-001", vn.getId(), sessionId, PIN)
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.truncatedFields[0]").value("fullName"));
+        issue("key-profile-001", vn.getId(), sessionId, PIN).andExpect(status().isCreated());
 
         byte[] payload = Arrays.copyOfRange(HexFormat.of().parseHex(lastIssueApdu()), 5, 5 + 131);
         byte[] profile = Arrays.copyOfRange(payload, 31, 131);
         assertThat(new String(profile, 0, 6, StandardCharsets.US_ASCII)).isEqualTo("CI0099");
-        String nfc = Normalizer.normalize(longName, Normalizer.Form.NFC);
-        String written = text(profile, 12, 48);
-        assertThat(nfc).startsWith(written);
-        assertThat(written.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(48).isGreaterThan(44);
-        assertThat(Arrays.copyOfRange(profile, 60, 64)).containsOnly(0);                 // DOB empty → 00000000
-        assertThat(text(profile, 64, 32)).isEqualTo("Khoa Công nghệ thông tin K65");
+        assertThat(text(profile, 12, 48)).isEqualTo(Normalizer.normalize(nfdName, Normalizer.Form.NFC));
+        assertThat(HexFormat.of().formatHex(profile, 60, 64)).isEqualTo("20041203");
+        assertThat(text(profile, 64, 32)).isEqualTo("CNTT K65");
         assertThat(HexFormat.of().formatHex(profile, 96, 100))
                 .isEqualTo(String.format("%04d%02d%02d", EXPIRES.getYear(), EXPIRES.getMonthValue(), EXPIRES.getDayOfMonth()));
+    }
+
+    @Test
+    void tooLongTextOrMissingDob_is422_withFieldErrors_beforeAnyJournalRowOrWrite() throws Exception {
+        String longName = "Nguyễn Thị Phương Thảo Hoàng Ngọc Diễm Quỳnh Trang";        // > 48 UTF-8 bytes (NFC)
+        Student tooLong = studentRepository.saveAndFlush(Student.create("CI0097", longName, LocalDate.of(2004, 1, 1),
+                "Khoa Công nghệ Thông tin và Truyền thông", null));            // > 32 bytes
+        Student noDob = studentRepository.saveAndFlush(Student.create("CI0098", "Lê An", null, null, null));
+        String sessionId = openSession(BLANK);
+
+        issue("key-toolong-001", tooLong.getId(), sessionId, PIN)
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error.code").value("CARD_PROFILE_NOT_ENCODABLE"))
+                .andExpect(jsonPath("$.error.fieldErrors[0].field").value("fullName"))
+                .andExpect(jsonPath("$.error.fieldErrors[1].field").value("classDepartment"));
+        issue("key-nodob-0001", noDob.getId(), sessionId, PIN)
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error.code").value("CARD_PROFILE_NOT_ENCODABLE"))
+                .andExpect(jsonPath("$.error.fieldErrors[0].field").value("dateOfBirth"));
+
+        assertThat(fake.sentHex()).hasSize(2);   // only the session open
+        assertThat(count("SELECT COUNT(*) FROM card_operations")).isZero();
+        assertThat(count("SELECT COUNT(*) FROM cards WHERE student_id IN (" + tooLong.getId() + "," + noDob.getId() + ")"))
+                .isZero();
     }
 
     @Test
@@ -409,6 +434,30 @@ class CardIssueIntegrationTest {
         assertThat(response).doesNotContain("12a4");
         issue("key-invalid-02", student.getId(), sessionId, "123")
                 .andExpect(status().isBadRequest());
+        for (String badPuk : new String[] {"1234567", "123456789", "12a45678"}) {
+            String body = mvc.perform(post("/api/v1/cards/issue").with(httpBasic(ADMIN, TestData.PASSWORD))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(issueJson("key-invalid-p1", student.getId(), sessionId, PIN, badPuk, EXPIRES)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.fieldErrors[0].field").value("puk"))
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(body).doesNotContain(badPuk).doesNotContain(PIN);
+        }
+        mvc.perform(post("/api/v1/cards/issue").with(httpBasic(ADMIN, TestData.PASSWORD))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(issueJson("key-invalid-p2", student.getId(), sessionId, PIN, null, EXPIRES)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.fieldErrors[0].field").value("puk"));
+        // M2-D7: "today" in Asia/Ho_Chi_Minh is not a valid expiry; more than 10 years ahead neither.
+        LocalDate todayIct = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        for (LocalDate bad : new LocalDate[] {todayIct, todayIct.plusYears(10).plusDays(1)}) {
+            mvc.perform(post("/api/v1/cards/issue").with(httpBasic(ADMIN, TestData.PASSWORD))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(issueJson("key-invalid-e1", student.getId(), sessionId, PIN, bad)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.error.fieldErrors[0].field").value("expiresOn"));
+        }
         mvc.perform(post("/api/v1/cards/issue").with(httpBasic(ADMIN, TestData.PASSWORD))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(issueJson("key-invalid-03", student.getId(), sessionId, PIN, LocalDate.now().minusDays(1))))
@@ -458,17 +507,25 @@ class CardIssueIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(issueJson(key, studentId, sessionId, pin, EXPIRES)));
     }
 
-    private ResultActions reconcile(long operationId, String sessionId, Boolean confirmed) throws Exception {
-        String body = "{\"sessionId\":\"" + sessionId + "\""
-                + (confirmed == null ? "" : ",\"sameCardConfirmed\":" + confirmed) + "}";
+    private ResultActions reconcile(long operationId, String sessionId) throws Exception {
+        return reconcileRaw(operationId, "{\"sessionId\":\"" + sessionId + "\"}");
+    }
+
+    private ResultActions reconcileRaw(long operationId, String body) throws Exception {
         return mvc.perform(post("/api/v1/cards/operations/{id}/reconcile", operationId)
                 .with(httpBasic(ADMIN, TestData.PASSWORD))
                 .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     private static String issueJson(String key, long studentId, String sessionId, String pin, LocalDate expiresOn) {
+        return issueJson(key, studentId, sessionId, pin, PUK, expiresOn);
+    }
+
+    private static String issueJson(String key, long studentId, String sessionId, String pin, String puk,
+                                    LocalDate expiresOn) {
         return "{\"idempotencyKey\":\"" + key + "\",\"sessionId\":\"" + sessionId + "\",\"studentId\":" + studentId
-                + ",\"pin\":\"" + pin + "\",\"expiresOn\":\"" + expiresOn + "\"}";
+                + ",\"pin\":\"" + pin + "\"" + (puk == null ? "" : ",\"puk\":\"" + puk + "\"")
+                + ",\"expiresOn\":\"" + expiresOn + "\"}";
     }
 
     private static JsonNode json(ResultActions result) throws Exception {

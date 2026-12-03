@@ -45,7 +45,7 @@ public class TestData {
     }
 
     public Student student(String code, String fullName) {
-        return studentRepository.saveAndFlush(Student.create(code, fullName, null, "CNTT-K65", null));
+        return studentRepository.saveAndFlush(Student.create(code, fullName, java.time.LocalDate.of(2004, 12, 3), "CNTT-K65", null));
     }
 
     /** A STUDENT account linked to a new profile. Returns the profile (reloaded, with userId). */

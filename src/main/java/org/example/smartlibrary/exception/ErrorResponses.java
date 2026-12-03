@@ -39,4 +39,9 @@ public final class ErrorResponses {
     public static ResponseEntity<ApiResponse<Void>> entity(ErrorCode code, String message, Map<String, Object> details) {
         return ResponseEntity.status(code.getHttpStatus()).body(body(code, message, List.of(), details));
     }
+
+    public static ResponseEntity<ApiResponse<Void>> entity(ErrorCode code, String message, List<FieldViolation> fieldErrors,
+                                                           Map<String, Object> details) {
+        return ResponseEntity.status(code.getHttpStatus()).body(body(code, message, fieldErrors, details));
+    }
 }

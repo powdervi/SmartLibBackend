@@ -42,7 +42,6 @@ public class CardIssueController {
                                                                     @AuthenticationPrincipal AppUserPrincipal principal) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
-                .body(ApiResponse.of(cardIssueService.reconcile(operationId, request, principal.getId(),
-                        principal.getUsername())));
+                .body(ApiResponse.of(cardIssueService.reconcile(operationId, request, principal.getUsername())));
     }
 }

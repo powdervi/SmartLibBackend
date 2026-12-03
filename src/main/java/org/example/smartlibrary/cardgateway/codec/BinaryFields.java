@@ -98,28 +98,6 @@ public final class BinaryFields {
         }
     }
 
-    /**
-     * Longest prefix of {@code value} whose UTF-8 encoding fits in {@code width} bytes, cut on a code-point
-     * boundary: exactly what {@link #putUtf8Truncated} writes. Lets callers report a truncation.
-     */
-    public static String utf8Prefix(String value, int width) {
-        if (value == null) {
-            return null;
-        }
-        int bytes = 0;
-        int i = 0;
-        while (i < value.length()) {
-            int codePoint = value.codePointAt(i);
-            int size = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
-            if (bytes + size > width) {
-                break;
-            }
-            bytes += size;
-            i += Character.charCount(codePoint);
-        }
-        return value.substring(0, i);
-    }
-
     /** Reads a 00-padded text field (stops at the first 00). */
     public static String getPaddedText(byte[] source, int offset, int width, java.nio.charset.Charset charset) {
         int end = offset;

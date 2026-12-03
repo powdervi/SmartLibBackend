@@ -1,5 +1,7 @@
 # Smart Library — REST API Contract M2 (DRAFT)
 
+> **⚠ SUPERSEDED (2026-12-03)** bởi `REST_API_CONTRACT_M2_APPROVED.md` (M2 v1.0, APPROVED / FROZEN). File này giữ nguyên làm **lịch sử**, không dùng để code. Thay đổi DRAFT → v1.0: §10 của bản APPROVED.
+
 > **Trạng thái:** **DRAFT — đã triển khai trong code Backend, CHƯA được Project Lead duyệt, CHƯA chạy REST E2E thật trên JCIDE.**
 > Ngày 2026-12-03. Bổ sung cho `REST_API_CONTRACT_CURRENT.md` (envelope, xác thực, lỗi chung giữ nguyên).
 > Nguồn: Master Spec v1.0 §3.2, §4.2, §5.3, §6.4–6.5, §9.2–9.3; APDU Contract v1.0 §1–4; báo cáo Applet `M1_APPLET_JCIDE_ISSUE_RESULT.md`.

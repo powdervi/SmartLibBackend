@@ -66,8 +66,6 @@ public class CardOperation extends BaseEntity {
     public static final String NOT_SENT = "NOT_SENT";
     /** Prefix for a command the card answered with a non-9000 status word (not applied, per the Contract). */
     public static final String REJECTED = "REJECTED";
-    /** Prefix for an UNKNOWN operation that reconciliation proved was not applied (card still blank). */
-    public static final String NOT_APPLIED = "NOT_APPLIED";
 
     private static final int REASON_MAX = 255;
 
@@ -122,12 +120,6 @@ public class CardOperation extends BaseEntity {
         status = CardOperationStatus.RECONCILED;
         failureReason = truncate("APPLIED: confirmed by GET_STATUS");
         completedAt = now;
-    }
-
-    /** Reconciliation read the (same) card and found it still blank: not applied. */
-    public void reconcileNotApplied(Instant now) {
-        requireStatus(CardOperationStatus.UNKNOWN);
-        fail(null, NOT_APPLIED + ": card still blank, confirmed by GET_STATUS", now);
     }
 
     public boolean isSuccessful() {
