@@ -15,12 +15,12 @@ import java.util.function.Supplier;
  * they need the operation journal to record POSSIBLY_DELIVERED as UNKNOWN.
  */
 @Slf4j
-final class CardErrors {
+public final class CardErrors {
 
     private CardErrors() {
     }
 
-    static <T> T translateRead(Supplier<T> call) {
+    public static <T> T translateRead(Supplier<T> call) {
         try {
             return call.get();
         } catch (CardTransportException ex) {

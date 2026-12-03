@@ -1,7 +1,8 @@
 # Smart Library — REST API Contract (CURRENT, đã triển khai)
 
 > **Phiên bản:** 2026-12-03, sau commit sửa BUG-02. **Nguồn:** source Spring Boot (controller, DTO record, `SecurityConfig`, `ErrorCode`, `GlobalExceptionHandler`). Mẫu JSON lấy từ lần chạy thật trên máy dev ngày 03/12 (dữ liệu hư cấu).
-> Tài liệu này mô tả **đúng code hiện có**, không phải catalog mục tiêu của Master Spec §5. Endpoint chưa có: verify-pin, profile, `cards/issue`, books, loans, wallet…
+> Tài liệu này mô tả **đúng code hiện có**, không phải catalog mục tiêu của Master Spec §5. Endpoint chưa có: books, loans, wallet…
+> **M2 (03/12):** `POST /cards/issue`, `POST /cards/operations/{id}/reconcile`, `POST /card-sessions/{id}/verify-pin`, `GET /card-sessions/{id}/profile` và `error.details` đã có trong code nhưng là **DRAFT chưa duyệt**: xem `REST_API_CONTRACT_M2_DRAFT.md`.
 
 ## 0. Quy ước chung
 

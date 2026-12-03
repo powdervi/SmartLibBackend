@@ -4,13 +4,20 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.example.smartlibrary.card.entity.Card;
 import org.example.smartlibrary.card.repository.CardRepository;
+import org.example.smartlibrary.cardgateway.apdu.CardCommandException;
+import org.example.smartlibrary.cardgateway.apdu.CardRejection;
+import org.example.smartlibrary.cardgateway.codec.CardProfile;
+import org.example.smartlibrary.cardgateway.codec.CardSecret;
 import org.example.smartlibrary.cardgateway.codec.ChipState;
 import org.example.smartlibrary.cardgateway.codec.ChipStatus;
+import org.example.smartlibrary.cardgateway.dto.CardProfileResponse;
 import org.example.smartlibrary.cardgateway.dto.CardSessionResponse;
 import org.example.smartlibrary.cardgateway.dto.ChipStatusResponse;
 import org.example.smartlibrary.cardgateway.dto.OpenCardSessionRequest;
+import org.example.smartlibrary.cardgateway.dto.VerifyPinResponse;
 import org.example.smartlibrary.cardgateway.dto.VirtualReaderResponse;
 import org.example.smartlibrary.cardgateway.session.CardSessionManager;
+import org.example.smartlibrary.cardgateway.transport.ApduSession;
 import org.example.smartlibrary.cardgateway.transport.ApduTransport;
 import org.example.smartlibrary.cardgateway.transport.PcscProperties;
 import org.example.smartlibrary.exception.BusinessException;
@@ -18,12 +25,15 @@ import org.example.smartlibrary.exception.ErrorCode;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
- * Card Reader use case before PIN (Master Spec §9.2): open a session (SELECT + GET_STATUS), re-read the
- * status, close. Deliberately NOT @Transactional: APDU I/O happens with no DB connection held; the
+ * Card Reader use case (Master Spec §9.2): open a session (SELECT + GET_STATUS), re-read the status,
+ * VERIFY_PIN and GET_INFO on the same card handle (no re-SELECT), close. Before PIN only GET_STATUS data
+ * is returned. Deliberately NOT @Transactional: APDU I/O happens with no DB connection held; the
  * MySQL lookup by CardID is a short read afterwards.
  */
 @Slf4j
@@ -81,21 +91,106 @@ public class CardSessionService {
     }
 
     public ChipStatusResponse status(String sessionId, String username) {
-        ChipStatus chip;
+        ChipStatus chip = onBoundCard(sessionId, username, (apdu, view, status) -> status);
+        return toResponse(chip, lookup(chip));
+    }
+
+    /**
+     * VERIFY_PIN on the open session (Master Spec §9.2): no SELECT (it would end the PIN session), one exclusive
+     * unit of GET_STATUS (same card? issued? blocked?) → VERIFY_PIN → GET_STATUS (tries after the attempt).
+     * Never retried: every attempt counts against the card's 3 tries. The PIN is wiped after use, never logged.
+     */
+    public VerifyPinResponse verifyPin(String sessionId, String username, char[] pin) {
+        try (CardSecret secret = CardSecret.pin(pin)) {
+            ChipStatus after = onBoundCard(sessionId, username, (apdu, view, before) -> {
+                switch (before.state()) {
+                    case BLANK -> throw new BusinessException(ErrorCode.CARD_NOT_ISSUED);
+                    case PIN_BLOCKED -> throw pinBlocked();
+                    case DESTROYED -> throw new BusinessException(ErrorCode.CARD_DESTROYED);
+                    case ACTIVE -> { }
+                }
+                view.clearPinVerified();   // a failed attempt leaves the applet without a PIN session
+                try {
+                    gateway.verifyPin(apdu, secret);
+                } catch (CardCommandException rejected) {
+                    throw pinRejection(rejected);
+                }
+                view.markPinVerified();
+                return gateway.readStatus(apdu);
+            });
+            log.info("Card session {}: PIN verified on card {}", sessionId, after.cardUid());
+            return new VerifyPinResponse(true, after.cardUid(), after.state(), after.pinTriesLeft(), clock.instant());
+        } finally {
+            Arrays.fill(pin, '\0');
+        }
+    }
+
+    /**
+     * GET_INFO on the open session, only after VERIFY_PIN succeeded on this same session. Without that, nothing
+     * is sent to the card and {@code CARD_PIN_NOT_VERIFIED} is returned; if the card itself says 6982 (its PIN
+     * session ended, e.g. another program re-selected the applet), the backend flag is cleared too.
+     */
+    public CardProfileResponse profile(String sessionId, String username) {
+        record Read(ChipStatus status, CardProfile profile) {
+        }
+        Read read = onBoundCard(sessionId, username, (apdu, view, status) -> {
+            if (!view.pinVerified()) {
+                throw new BusinessException(ErrorCode.CARD_PIN_NOT_VERIFIED);
+            }
+            try {
+                return new Read(status, gateway.readProfile(apdu));
+            } catch (CardCommandException rejected) {
+                if (rejected.getRejection() == CardRejection.PIN_REQUIRED) {
+                    view.clearPinVerified();
+                    throw new BusinessException(ErrorCode.CARD_PIN_NOT_VERIFIED,
+                            "The card has no PIN session any more; verify the PIN again");
+                }
+                throw rejected;
+            }
+        });
+        CardProfile p = read.profile();
+        return new CardProfileResponse(read.status().cardUid(), p.studentCode(), p.fullName(), p.birthDate(),
+                p.classDepartment(), p.expiryDate(), CardProfileResponse.SOURCE_CHIP, clock.instant());
+    }
+
+    /**
+     * Runs {@code work} in one exclusive unit after a GET_STATUS that proves the session still talks to the card it
+     * was opened on (GET_STATUS does not end the PIN session). A different card closes the session.
+     */
+    private <T> T onBoundCard(String sessionId, String username, BoundWork<T> work) {
         try {
-            chip = CardErrors.translateRead(() -> sessions.use(sessionId, username, (apdu, view) -> {
+            return CardErrors.translateRead(() -> sessions.use(sessionId, username, (apdu, view) -> {
                 ChipStatus status = gateway.readStatus(apdu);
                 if (view.cardUid() != null && !view.cardUid().equals(status.cardUid())) {
                     throw new CardSwappedException();
                 }
-                return status;
+                return work.run(apdu, view, status);
             }));
         } catch (CardSwappedException ex) {
             // A different chip behind the same session: anything bound to it (PIN state) is void.
             closeQuietly(sessionId, username);
             throw new BusinessException(ErrorCode.CARD_MISMATCH, "The card in the reader changed; open a new session");
         }
-        return toResponse(chip, lookup(chip));
+    }
+
+    @FunctionalInterface
+    private interface BoundWork<T> {
+        T run(ApduSession apdu, CardSessionManager.SessionView view, ChipStatus status);
+    }
+
+    private static BusinessException pinRejection(CardCommandException rejected) {
+        return switch (rejected.getRejection()) {
+            case WRONG_SECRET -> new BusinessException(ErrorCode.CARD_PIN_INCORRECT,
+                    ErrorCode.CARD_PIN_INCORRECT.getDefaultMessage(),
+                    Map.of("pinTriesLeft", rejected.remainingTries()));
+            case AUTH_BLOCKED -> pinBlocked();
+            default -> throw rejected;
+        };
+    }
+
+    private static BusinessException pinBlocked() {
+        return new BusinessException(ErrorCode.CARD_PIN_BLOCKED, ErrorCode.CARD_PIN_BLOCKED.getDefaultMessage(),
+                Map.of("pinTriesLeft", 0));
     }
 
     public void close(String sessionId, String username) {

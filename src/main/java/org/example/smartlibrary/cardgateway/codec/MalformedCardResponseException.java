@@ -6,4 +6,9 @@ public class MalformedCardResponseException extends RuntimeException {
     public MalformedCardResponseException(String command, int expectedLength, int actualLength) {
         super(command + " response must be " + expectedLength + " bytes, got " + actualLength);
     }
+
+    /** {@code reason} must not contain the response data (it can be personal data). */
+    public MalformedCardResponseException(String command, String reason) {
+        super(command + " response is invalid: " + reason);
+    }
 }

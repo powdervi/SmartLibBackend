@@ -43,6 +43,27 @@ public enum ErrorCode {
     // Cards
     CARD_NOT_FOUND(HttpStatus.NOT_FOUND, "Card not found"),
 
+    // Card issue + operation journal (M2 draft, docs/contracts/REST_API_CONTRACT_M2_DRAFT.md)
+    STUDENT_ALREADY_HAS_CARD(HttpStatus.CONFLICT, "Student already has a current card (pending, issued or unknown)"),
+    CARD_NOT_BLANK(HttpStatus.CONFLICT, "The card in the reader is not blank"),
+    CARD_PROFILE_NOT_ENCODABLE(HttpStatus.UNPROCESSABLE_CONTENT, "Student data cannot be written to the card"),
+    IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT, "Idempotency key was already used for a different request"),
+    CARD_OPERATION_NOT_FOUND(HttpStatus.NOT_FOUND, "Card operation not found"),
+    CARD_OPERATION_IN_PROGRESS(HttpStatus.CONFLICT, "This card operation is still in progress"),
+    CARD_OPERATION_FAILED(HttpStatus.UNPROCESSABLE_CONTENT,
+            "The card operation failed and was not applied; use a new idempotency key to try again"),
+    CARD_OPERATION_UNKNOWN(HttpStatus.BAD_GATEWAY,
+            "The card may or may not have applied the operation; reconcile it before trying again"),
+    RECONCILIATION_CONFIRMATION_REQUIRED(HttpStatus.CONFLICT,
+            "The card is blank: confirm it is the same physical card to record the operation as not applied"),
+
+    // Card PIN session (M2 draft)
+    CARD_NOT_ISSUED(HttpStatus.CONFLICT, "The card has not been issued"),
+    CARD_PIN_INCORRECT(HttpStatus.UNPROCESSABLE_CONTENT, "Incorrect PIN"),
+    CARD_PIN_BLOCKED(HttpStatus.CONFLICT, "The card PIN is blocked; it must be unblocked with the PUK"),
+    CARD_DESTROYED(HttpStatus.CONFLICT, "The card is destroyed (PUK tries exhausted)"),
+    CARD_PIN_NOT_VERIFIED(HttpStatus.CONFLICT, "Verify the card PIN in this card session first"),
+
     // Card reader / applet (CardGateway)
     CARD_READER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Card reader is not available"),
     CARD_READER_NOT_FOUND(HttpStatus.NOT_FOUND, "Card reader not found"),

@@ -13,4 +13,9 @@ public interface CardRepository extends JpaRepository<Card, Long>, JpaSpecificat
     List<Card> findByStudentId(Long studentId, Sort sort);
 
     Optional<Card> findByCardUid(String cardUid);
+
+    boolean existsByCardUid(String cardUid);
+
+    /** True while the student has a card that is ACTIVE and PENDING, ISSUED or UNKNOWN (generated column). */
+    boolean existsByCurrentStudentId(Long studentId);
 }

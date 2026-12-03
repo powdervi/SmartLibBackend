@@ -20,8 +20,8 @@ import java.time.LocalDate;
  * truth for PIN/PUK, applet state, counter, balance and debt. The {@code last*}, {@code appletState}
  * and {@code *TriesLeft} columns are the values observed at {@code lastSyncedAt}.
  *
- * <p>No write methods yet: cards are created only through the ISSUE_CARD workflow, which requires
- * the CardGateway (milestone 4).
+ * <p>Rows are created and updated only by the ISSUE_CARD workflow (CardIssueService), never by a plain
+ * CRUD call: ISSUED is set only after the chip answered 9000 or reconciliation proved the issue applied.
  */
 @Getter
 @Entity
@@ -82,5 +82,43 @@ public class Card extends BaseEntity {
 
     public boolean isCurrent() {
         return currentStudentId != null;
+    }
+
+    /**
+     * Metadata row created BEFORE ISSUE_CARD is sent (Master Spec §9.3 step 3). PENDING already occupies the
+     * student's "current card" slot (uq_cards_current_student), so a second issue cannot start in parallel.
+     */
+    public static Card pending(Long studentId, String cardUid, LocalDate expiresOn) {
+        Card card = new Card();
+        card.studentId = studentId;
+        card.cardUid = cardUid;
+        card.expiresOn = expiresOn;
+        card.issuanceStatus = CardIssuanceStatus.PENDING;
+        card.managementStatus = CardManagementStatus.ACTIVE;
+        return card;
+    }
+
+    /** ISSUE_CARD returned 9000 (or reconciliation proved it was applied). */
+    public void markIssued(Instant issuedAt) {
+        this.issuanceStatus = CardIssuanceStatus.ISSUED;
+        this.issuedAt = issuedAt;
+    }
+
+    /** Not applied on the chip: frees the student's current-card slot (generated column becomes NULL). */
+    public void markFailed() {
+        this.issuanceStatus = CardIssuanceStatus.FAILED;
+    }
+
+    /** Outcome unknown: keeps the slot occupied until reconciliation. */
+    public void markUnknown() {
+        this.issuanceStatus = CardIssuanceStatus.UNKNOWN;
+    }
+
+    /** Values observed by GET_STATUS at {@code at}; a cached copy, not the live chip state. */
+    public void recordChipStatus(int appletState, int pinTriesLeft, int pukTriesLeft, Instant at) {
+        this.appletState = appletState;
+        this.pinTriesLeft = pinTriesLeft;
+        this.pukTriesLeft = pukTriesLeft;
+        this.lastSyncedAt = at;
     }
 }

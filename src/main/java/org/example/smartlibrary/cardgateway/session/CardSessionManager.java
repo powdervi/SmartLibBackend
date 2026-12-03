@@ -183,8 +183,28 @@ public class CardSessionManager {
             return session.cardUid;
         }
 
+        /** Binding a different CardID ends any PIN session recorded for the previous one. */
         public void bindCardUid(String cardUid) {
+            if (session.cardUid != null && !session.cardUid.equals(cardUid)) {
+                session.pinVerified = false;
+            }
             session.cardUid = cardUid;
+        }
+
+        /**
+         * Backend's record that VERIFY_PIN succeeded on this session. Only a gate that avoids sending protected
+         * reads before PIN: the card remains the authority (it answers 6982 if its PIN session is gone).
+         */
+        public boolean pinVerified() {
+            return session.pinVerified;
+        }
+
+        public void markPinVerified() {
+            session.pinVerified = true;
+        }
+
+        public void clearPinVerified() {
+            session.pinVerified = false;
         }
     }
 }

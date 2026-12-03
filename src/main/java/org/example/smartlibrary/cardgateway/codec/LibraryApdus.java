@@ -101,6 +101,11 @@ public final class LibraryApdus {
         if (data.length != ProfileCodec.LENGTH) {
             throw new MalformedCardResponseException("GET_INFO", ProfileCodec.LENGTH, data.length);
         }
-        return ProfileCodec.decode(data);
+        try {
+            return ProfileCodec.decode(data);
+        } catch (IllegalArgumentException | java.time.DateTimeException ex) {
+            // invalid BCD digit or impossible date; the message names the offset, never the bytes
+            throw new MalformedCardResponseException("GET_INFO", ex.getClass().getSimpleName());
+        }
     }
 }

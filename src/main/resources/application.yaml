@@ -36,6 +36,11 @@ app:
       # Idle card sessions are closed (card reset, applet PIN session ends) so the reader is never held forever.
       idle-timeout: 2m
       sweep-interval: 30s
+    issue:
+      # The generated PUK is kept IN MEMORY only (never MySQL) for this long, so a retried request with the same
+      # idempotency key (lost HTTP response) or a reconciliation can show it again to the same ADMIN. 0 = show once.
+      puk-replay-window: 10m
+      max-validity-years: 10
   bootstrap:
     # One-off creation of the first ADMIN account. Enable only on an empty users table, with
     # SMARTLIB_ADMIN_USERNAME / SMARTLIB_ADMIN_PASSWORD set, then disable again.

@@ -2,9 +2,12 @@ package org.example.smartlibrary.cardgateway.controller;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.example.smartlibrary.cardgateway.dto.CardProfileResponse;
 import org.example.smartlibrary.cardgateway.dto.CardSessionResponse;
 import org.example.smartlibrary.cardgateway.dto.ChipStatusResponse;
 import org.example.smartlibrary.cardgateway.dto.OpenCardSessionRequest;
+import org.example.smartlibrary.cardgateway.dto.VerifyPinRequest;
+import org.example.smartlibrary.cardgateway.dto.VerifyPinResponse;
 import org.example.smartlibrary.cardgateway.dto.VirtualReaderResponse;
 import org.example.smartlibrary.cardgateway.service.CardSessionService;
 import org.example.smartlibrary.common.api.ApiResponse;
@@ -22,7 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Card Reader before PIN (Master Spec §5.3 / §9.2). ADMIN only, and a session is usable only by the ADMIN who
+ * Card Reader before and after PIN (Master Spec §5.3 / §9.2). ADMIN only, and a session is usable only by the ADMIN who
  * opened it (another caller gets 404 CARD_SESSION_NOT_FOUND). No raw APDU endpoint is exposed.
  * Every chip value returned was read from the card in this request; nothing is synthesised from MySQL.
  */
@@ -57,5 +60,20 @@ public class CardSessionController {
                                       @AuthenticationPrincipal UserDetails principal) {
         cardSessionService.close(sessionId, principal.getUsername());
         return ResponseEntity.noContent().build();
+    }
+
+    /** VERIFY_PIN on the session's card (no re-SELECT). 200 only when the card answered 9000. */
+    @PostMapping("/api/v1/card-sessions/{sessionId}/verify-pin")
+    public ApiResponse<VerifyPinResponse> verifyPin(@PathVariable String sessionId,
+                                                    @Valid @RequestBody VerifyPinRequest request,
+                                                    @AuthenticationPrincipal UserDetails principal) {
+        return ApiResponse.of(cardSessionService.verifyPin(sessionId, principal.getUsername(), request.pin()));
+    }
+
+    /** GET_INFO, only after VERIFY_PIN succeeded on this same session; the profile is read from the chip now. */
+    @GetMapping("/api/v1/card-sessions/{sessionId}/profile")
+    public ApiResponse<CardProfileResponse> profile(@PathVariable String sessionId,
+                                                    @AuthenticationPrincipal UserDetails principal) {
+        return ApiResponse.of(cardSessionService.profile(sessionId, principal.getUsername()));
     }
 }

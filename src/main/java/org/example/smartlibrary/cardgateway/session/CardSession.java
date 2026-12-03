@@ -17,6 +17,8 @@ final class CardSession {
     final String openedBy;
     final ReentrantLock lock = new ReentrantLock();
     volatile String cardUid;
+    /** True after VERIFY_PIN answered 9000 on this session; cleared by any event that ends the applet PIN session. */
+    volatile boolean pinVerified;
     volatile Instant lastUsedAt;
 
     CardSession(String id, ApduSession apdu, String openedBy, Instant now) {
