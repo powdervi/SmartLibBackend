@@ -85,6 +85,8 @@ Chi tiết: `docs/guides/ANDROID_EMULATOR_BACKEND_SETUP.md`. Tóm tắt:
 
 Tăng so với trước: +4 test (3 unit ownership, 1 REST ownership).
 
+> **Đính chính 03/12 (runtime handoff):** kích thước trang mặc định là **10** (không phải 20); contract đã sửa.
+
 ## 7. Blockers
 
 | # | Blocker | Ai xử lý |

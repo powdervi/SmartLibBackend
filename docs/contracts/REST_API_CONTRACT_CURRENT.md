@@ -19,7 +19,7 @@
 Thành công (`ApiResponse`, field `null` bị bỏ):
 ```json
 { "data": { } }
-{ "data": [ ], "page": { "number": 0, "size": 20, "totalElements": 1, "totalPages": 1 } }
+{ "data": [ ], "page": { "number": 0, "size": 10, "totalElements": 1, "totalPages": 1 } }
 ```
 Lỗi (`ApiError`, field rỗng bị bỏ). HTTP status luôn phản ánh kết quả:
 ```json
@@ -30,7 +30,7 @@ Lỗi (`ApiError`, field rỗng bị bỏ). HTTP status luôn phản ánh kết 
 
 ### 0.2 Phân trang (danh sách có `page`)
 
-Query `page` (từ 0), `size` (mặc định 20, tối đa 100), `sort=field,asc|desc` (chỉ field trong whitelist, sai → 400 `INVALID_SORT`). Mặc định `createdAt,desc`.
+Query `page` (từ 0), `size` (**mặc định 10** — giá trị mặc định của `@PageableDefault`; tối đa 100), `sort=field,asc|desc` (chỉ field trong whitelist, sai → 400 `INVALID_SORT`). Mặc định `createdAt,desc`.
 
 ### 0.3 Lỗi chung (mọi endpoint)
 
