@@ -22,10 +22,13 @@ class CardGatewayTest {
         transport.respond("9000").respond("01 03 05 0A1B2C3D4E5F6071 9000");
 
         try (ApduSession session = transport.openSession()) {
-            gateway.selectApplet(session);
-            var status = gateway.readStatus(session);
-            assertThat(status.state()).isEqualTo(ChipState.ACTIVE);
-            assertThat(status.cardUid()).isEqualTo("0A1B2C3D4E5F6071");
+            session.exclusive(() -> {
+                gateway.selectApplet(session);
+                var status = gateway.readStatus(session);
+                assertThat(status.state()).isEqualTo(ChipState.ACTIVE);
+                assertThat(status.cardUid()).isEqualTo("0A1B2C3D4E5F6071");
+                return null;
+            });
         }
         assertThat(transport.sentHex()).containsExactly("00A4040006F04C49420001", "800400000B");
     }
@@ -35,10 +38,13 @@ class CardGatewayTest {
         transport.respond("6A82");
 
         try (ApduSession session = transport.openSession()) {
-            assertThatThrownBy(() -> gateway.selectApplet(session))
-                    .isInstanceOf(CardCommandException.class)
-                    .extracting(ex -> ((CardCommandException) ex).getRejection())
-                    .isEqualTo(CardRejection.APPLET_NOT_FOUND);
+            session.exclusive(() -> {
+                assertThatThrownBy(() -> gateway.selectApplet(session))
+                        .isInstanceOf(CardCommandException.class)
+                        .extracting(ex -> ((CardCommandException) ex).getRejection())
+                        .isEqualTo(CardRejection.APPLET_NOT_FOUND);
+                return null;
+            });
         }
     }
 
@@ -51,15 +57,18 @@ class CardGatewayTest {
                 .respond("03 03 00 0102030405060708 9000");
 
         try (ApduSession session = transport.openSession()) {
-            assertThat(gateway.readStatus(session).state()).isEqualTo(ChipState.BLANK);
-            assertThat(gateway.readStatus(session).state()).isEqualTo(ChipState.ACTIVE);
-            var locked = gateway.readStatus(session);
-            assertThat(locked.state()).isEqualTo(ChipState.PIN_BLOCKED);
-            assertThat(locked.pinTriesLeft()).isZero();
-            var destroyed = gateway.readStatus(session);
-            assertThat(destroyed.state()).isEqualTo(ChipState.DESTROYED);
-            assertThat(destroyed.pinTriesLeft()).isEqualTo(3);   // state wins over tries (Applet note)
-            assertThat(destroyed.pukTriesLeft()).isZero();
+            session.exclusive(() -> {
+                assertThat(gateway.readStatus(session).state()).isEqualTo(ChipState.BLANK);
+                assertThat(gateway.readStatus(session).state()).isEqualTo(ChipState.ACTIVE);
+                var locked = gateway.readStatus(session);
+                assertThat(locked.state()).isEqualTo(ChipState.PIN_BLOCKED);
+                assertThat(locked.pinTriesLeft()).isZero();
+                var destroyed = gateway.readStatus(session);
+                assertThat(destroyed.state()).isEqualTo(ChipState.DESTROYED);
+                assertThat(destroyed.pinTriesLeft()).isEqualTo(3);   // state wins over tries (Applet note)
+                assertThat(destroyed.pukTriesLeft()).isZero();
+                return null;
+            });
         }
     }
 }

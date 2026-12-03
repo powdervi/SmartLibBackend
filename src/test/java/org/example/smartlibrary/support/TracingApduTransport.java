@@ -38,6 +38,11 @@ public class TracingApduTransport implements ApduTransport {
         ApduSession inner = real.openSession();
         return new ApduSession() {
             @Override
+            public <T> T exclusive(java.util.function.Supplier<T> work) {
+                return inner.exclusive(work);
+            }
+
+            @Override
             public ResponseApdu transmit(CommandApdu command) {
                 String c = command.sensitive() ? "<sensitive>" : HEX.formatHex(command.toBytes());
                 ResponseApdu r = inner.transmit(command);

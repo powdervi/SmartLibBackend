@@ -58,8 +58,15 @@ public class CardSessionManager {
 
     /**
      * Runs {@code work} with exclusive use of the session. Only the principal that opened the session may use it.
-     * A {@link CardTransportException} closes the session before propagating: after a lost response the applet
-     * state is unknown.
+     *
+     * <p>One call is one PC/SC exclusive unit ({@link ApduSession#exclusive}): exclusive access is taken just
+     * before {@code work} and ended right after it, so no other PC/SC client can interleave APDUs inside it, and
+     * nothing is held while the client waits between requests. Put every APDU that must be atomic (e.g. a
+     * business command and its read-back) in the same {@code work}. Between calls the card handle stays
+     * connected, so the applet stays selected and a PIN session survives (no SELECT, no reset).
+     *
+     * <p>A {@link CardTransportException} closes the session before propagating: after a lost response, or a card
+     * reset by another program, the applet state is unknown.
      */
     public <T> T use(String sessionId, String caller, BiFunction<ApduSession, SessionView, T> work) {
         CardSession session = require(sessionId, caller);
@@ -68,7 +75,8 @@ public class CardSessionManager {
             if (!sessions.containsKey(sessionId)) {
                 throw new BusinessException(ErrorCode.CARD_SESSION_NOT_FOUND);
             }
-            T result = work.apply(session.apdu, new SessionView(session));
+            SessionView view = new SessionView(session);
+            T result = session.apdu.exclusive(() -> work.apply(session.apdu, view));
             session.lastUsedAt = clock.instant();
             return result;
         } catch (CardTransportException ex) {

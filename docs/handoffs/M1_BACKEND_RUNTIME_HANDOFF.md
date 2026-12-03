@@ -1,6 +1,6 @@
 # M1 — BACKEND RUNTIME HANDOFF (cho Android Real E2E Test)
 
-> **Cập nhật:** 2026-12-03 11:37 (+07). **Trạng thái: READY FOR ANDROID REAL E2E TEST.**
+> **Cập nhật:** 2026-12-03 15:31 (+07): Backend chạy bản sửa P0 PC/SC (xem `M1_BACKEND_PCSC_SESSION_FIX_RESULT.md`), PID **41540**. **Trạng thái: READY FOR ANDROID REAL E2E TEST.**
 > Backend DEV đang chạy, **PC/SC đã bật**, có tài khoản test ADMIN/STUDENT. Android Emulator gọi `http://10.0.2.2:8080/api/v1/`.
 > Tài liệu không chứa mật khẩu. Không code thêm API, không đổi schema, không gửi APDU, không reset Simulator.
 
@@ -11,6 +11,7 @@
 | Trước 11:10 | Android gặp lỗi kết nối (Backend không chạy) và MySQL **1045** (app khởi động thiếu `DB_PASSWORD`; `application.yaml` chỉ có `${DB_PASSWORD}`) |
 | 11:16 | Backend DEV chạy nền (PID 203268, PC/SC tắt), tạo tài khoản test |
 | 11:2x | Android xác nhận: Emulator gọi được `10.0.2.2:8080`, nhận 401 khi thiếu credentials, hiển thị đúng lỗi đăng nhập sai; Android 73/73 test PASS |
+| 15:24 | Khởi động lại một instance chạy bản sửa P0 PC/SC (exclusive theo từng chuỗi APDU), PID **41540**, log transport DEBUG |
 | 11:36 | Khởi động lại **một** instance với `SMARTLIB_PCSC_ENABLED=true` (PID **200144**). Credentials chuyển sang `C:\Users\Acer\.smartlib-e2e.env` |
 
 ## 2. Môi trường đang chạy
@@ -19,7 +20,7 @@
 |---|---|
 | Source | Git `bf094e5` (BUG-02 đã sửa). Jar `target/SmartLibrary-0.0.1-SNAPSHOT.jar` build từ commit này |
 | JVM | `C:\Program Files\Java\jdk-25.0.5.1\bin\java.exe`, chạy nền (cửa sổ ẩn) |
-| PID | **200144** (`logs/backend-dev.pid`). Chỉ **một** instance: cổng 8080 do PID này giữ |
+| PID | **41540** (`logs/backend-dev.pid`; trước đó 200144, dừng 15:22 để triển khai bản sửa P0). Chỉ **một** instance: cổng 8080 do PID này giữ |
 | Cổng | `0.0.0.0:8080` và `[::]:8080` LISTENING; `GET /auth/me` không credentials → 401 |
 | Database | MySQL 8.0.44 (`MySQL80`), DB DEV **`smart_library`**, user `root`, 10 bảng, `ddl-auto=validate` |
 | Biến môi trường của tiến trình | `DB_PASSWORD` (chỉ trong tiến trình, không lưu file), `SMARTLIB_PCSC_ENABLED=true`. Không có biến bootstrap admin |
@@ -68,7 +69,7 @@ Phía Android (theo Android Agent): Emulator → `10.0.2.2:8080` thật: 401 khi
 ## 5. Virtual Reader: Backend có đang giữ phiên không?
 
 **Không.**
-- `logs/backend-dev.log` của PID 200144: **0** dòng `Card session … opened` / `PC/SC session opened`.
+- Sau kiểm thử P0 (15:31), mọi phiên đều đã đóng (by client hoặc idle timeout); không còn phiên mở.
 - Chưa có `POST /card-sessions` nào tới instance này; `GET /virtual-readers` chỉ liệt kê reader và trạng thái thẻ, **không** connect.
 - Lượt này không gửi APDU, không ISSUE_CARD, không reset hay Terminate Simulator.
 - Khi Android mở phiên: phiên giữ reader độc quyền đến khi `DELETE /card-sessions/{id}`, hoặc tự đóng sau **2 phút** không dùng. Chỉ ADMIN đã mở mới dùng hoặc đóng được phiên đó (người khác nhận 404).

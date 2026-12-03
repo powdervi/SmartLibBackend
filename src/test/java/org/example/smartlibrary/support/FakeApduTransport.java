@@ -23,6 +23,9 @@ public class FakeApduTransport implements ApduTransport {
     private final Deque<Supplier<ResponseApdu>> script = new ArrayDeque<>();
     private final List<String> sentHex = new ArrayList<>();
     private RuntimeException openFailure;
+    private RuntimeException beginFailure;
+    private final List<String> exclusiveLog = new ArrayList<>();
+    private boolean exclusiveHeld;
     private int openSessions;
     private int closedSessions;
 
@@ -43,6 +46,22 @@ public class FakeApduTransport implements ApduTransport {
         return this;
     }
 
+    /** Makes the next {@code beginExclusive} fail (e.g. card reset by another program between requests). */
+    public FakeApduTransport failBeginExclusive(RuntimeException failure) {
+        this.beginFailure = failure;
+        return this;
+    }
+
+    /** "BEGIN", "END" and "APDU" entries in order: shows exactly which APDUs ran inside which exclusive unit. */
+    public List<String> exclusiveLog() {
+        return exclusiveLog;
+    }
+
+    /** True while a unit of work holds (simulated) PC/SC exclusive access. */
+    public boolean exclusiveHeld() {
+        return exclusiveHeld;
+    }
+
     public List<String> sentHex() {
         return sentHex;
     }
@@ -55,6 +74,9 @@ public class FakeApduTransport implements ApduTransport {
         script.clear();
         sentHex.clear();
         openFailure = null;
+        beginFailure = null;
+        exclusiveLog.clear();
+        exclusiveHeld = false;
         openSessions = 0;
         closedSessions = 0;
     }
@@ -79,7 +101,31 @@ public class FakeApduTransport implements ApduTransport {
         openSessions++;
         return new ApduSession() {
             @Override
+            public <T> T exclusive(Supplier<T> work) {
+                if (closed) {
+                    throw CardTransportException.notSent(Reason.IO_ERROR, "fake session closed");
+                }
+                if (beginFailure != null) {
+                    RuntimeException failure = beginFailure;
+                    beginFailure = null;
+                    throw failure;
+                }
+                exclusiveHeld = true;
+                exclusiveLog.add("BEGIN");
+                try {
+                    return work.get();
+                } finally {
+                    exclusiveHeld = false;
+                    exclusiveLog.add("END");
+                }
+            }
+
+            @Override
             public ResponseApdu transmit(CommandApdu command) {
+                if (!exclusiveHeld) {
+                    throw new AssertionError("APDU sent outside an exclusive unit: " + command);
+                }
+                exclusiveLog.add("APDU");
                 sentHex.add(HexFormat.of().withUpperCase().formatHex(command.toBytes()));
                 if (script.isEmpty()) {
                     throw new AssertionError("Unexpected APDU " + command);

@@ -24,20 +24,30 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * PC/SC transport via {@code javax.smartcardio}. Verified on this machine: the JCIDE driver exposes
  * "JAVACOS Virtual Contact Reader 0" through the Windows Smart Card service (SCardSvr).
  *
  * <ul>
- *   <li>One session per reader at a time: a {@link Semaphore} (not a thread-owned lock, because a session
- *       spans several HTTP requests) plus PC/SC exclusive access.</li>
+ *   <li><b>Card handle vs. exclusive access.</b> A session keeps its card handle (shared-mode connection)
+ *       open across HTTP requests, so the applet PIN session survives between requests. PC/SC exclusive
+ *       access ({@code SCardBeginTransaction}) is taken only around one sequence of APDUs
+ *       ({@link ApduSession#exclusive}) and ended right after with {@code SCARD_LEAVE_CARD}, which neither
+ *       resets the card nor deselects the applet. Holding a transaction while waiting for a user makes
+ *       Windows reset the card after ~5 s of inactivity ({@code SCARD_W_RESET_CARD}, observed on JCIDE
+ *       after 20-37 s in M1 E2E).</li>
+ *   <li><b>One backend session per reader</b>: a {@link Semaphore} held for the whole session (not a
+ *       thread-owned lock, because a session spans several HTTP requests). It does not stop programs
+ *       outside this backend from using the reader between two units; a reset by such a program is
+ *       detected by the next {@code beginExclusive}/transmit and invalidates the session.</li>
  *   <li>Every PC/SC call of a session (connect, beginExclusive, transmit, endExclusive, disconnect) runs on
  *       that session's single dedicated thread: SunPCSC binds exclusive access to the thread that called
  *       {@code beginExclusive} and rejects transmits from any other thread.</li>
  *   <li>{@code javax.smartcardio} has no I/O timeout, so callers wait at most {@code commandTimeout};
  *       a transmit that times out is POSSIBLY_DELIVERED.</li>
- *   <li>Logs only INS/lengths/SW, never APDU data.</li>
+ *   <li>Logs only INS/lengths/SW and PC/SC error codes, never APDU data.</li>
  * </ul>
  */
 @Slf4j
@@ -61,7 +71,7 @@ public class PcscApduTransport implements ApduTransport {
             return thread;
         });
         try {
-            Card card = await(io.submit(this::connectExclusive));
+            Card card = await(io.submit(this::connect));
             return new PcscSession(properties.readerName(), card, io);
         } catch (RuntimeException ex) {
             io.shutdownNow();
@@ -89,33 +99,25 @@ public class PcscApduTransport implements ApduTransport {
         return result;
     }
 
-    /** Runs on the session thread. */
-    private Card connectExclusive() {
+    /** Runs on the session thread. Shared-mode connection; exclusive access is taken per unit of work. */
+    private Card connect() {
         CardTerminal terminal = terminalFactory.terminals().getTerminal(properties.readerName());
         if (terminal == null) {
             throw CardTransportException.notSent(Reason.READER_NOT_FOUND,
                     "PC/SC reader '" + properties.readerName() + "' not found");
         }
-        Card card;
         try {
             if (!terminal.isCardPresent()) {
                 throw CardTransportException.notSent(Reason.CARD_NOT_PRESENT,
                         "No card in reader '" + properties.readerName() + "' (is the JCIDE simulator running?)");
             }
-            card = terminal.connect("*");
+            Card card = terminal.connect("*");
+            log.debug("PC/SC card handle opened on '{}' protocol={}", properties.readerName(), card.getProtocol());
+            return card;
         } catch (CardException ex) {
             throw new CardTransportException(Reason.CONNECT_FAILED, Delivery.NOT_SENT,
-                    "Cannot connect to card in '" + properties.readerName() + "'", ex);
+                    "Cannot connect to card in '" + properties.readerName() + "' (" + pcscCode(ex) + ")", ex);
         }
-        try {
-            card.beginExclusive();
-        } catch (CardException ex) {
-            disconnectQuietly(card);
-            throw new CardTransportException(Reason.READER_BUSY, Delivery.NOT_SENT,
-                    "Reader is used exclusively by another process", ex);
-        }
-        log.debug("PC/SC session opened on '{}' protocol={}", properties.readerName(), card.getProtocol());
-        return card;
     }
 
     /** Waits for a connect step; nothing has been transmitted yet, so every failure is NOT_SENT. */
@@ -157,6 +159,23 @@ public class PcscApduTransport implements ApduTransport {
         }
     }
 
+    /**
+     * The PC/SC error name (e.g. {@code SCARD_W_RESET_CARD}) carried by SunPCSC's {@code PCSCException}, or the
+     * innermost exception type. Contains no APDU data, so it is safe to log.
+     */
+    static String pcscCode(Throwable failure) {
+        Throwable cause = failure;
+        String code = failure == null ? "unknown" : failure.getClass().getSimpleName();
+        while (cause != null) {
+            if ("PCSCException".equals(cause.getClass().getSimpleName()) && cause.getMessage() != null) {
+                return cause.getMessage();
+            }
+            code = cause.getClass().getSimpleName();
+            cause = cause.getCause() == cause ? null : cause.getCause();
+        }
+        return code;
+    }
+
     private final class PcscSession implements ApduSession {
 
         private final String readerName;
@@ -164,6 +183,8 @@ public class PcscApduTransport implements ApduTransport {
         private final CardChannel channel;
         private final ExecutorService io;
         private final AtomicBoolean closed = new AtomicBoolean();
+        /** True only between a successful beginExclusive and the matching endExclusive. */
+        private volatile boolean inExclusive;
 
         private PcscSession(String readerName, Card card, ExecutorService io) {
             this.readerName = readerName;
@@ -173,9 +194,101 @@ public class PcscApduTransport implements ApduTransport {
         }
 
         @Override
+        public <T> T exclusive(Supplier<T> work) {
+            if (closed.get()) {
+                throw CardTransportException.notSent(Reason.IO_ERROR, "Card session is closed");
+            }
+            if (inExclusive) {
+                return work.get(); // nested unit: already exclusive
+            }
+            beginExclusive();
+            inExclusive = true;
+            boolean transportFailed = false;
+            try {
+                return work.get();
+            } catch (CardTransportException ex) {
+                // The session is about to be discarded; close() ends exclusive access and resets the card,
+                // without queuing behind a transmit that may still be stuck on the I/O thread.
+                transportFailed = true;
+                throw ex;
+            } finally {
+                inExclusive = false;
+                if (!transportFailed) {
+                    endExclusive();
+                }
+            }
+        }
+
+        private void beginExclusive() {
+            Future<Void> pending;
+            try {
+                pending = io.submit(() -> {
+                    card.beginExclusive();
+                    if (closed.get()) {
+                        // The caller gave up waiting and the session was closed meanwhile: never keep a
+                        // transaction on a handle nobody will use.
+                        try {
+                            card.endExclusive();
+                        } finally {
+                            disconnectQuietly(card);
+                        }
+                    }
+                    return null;
+                });
+            } catch (RuntimeException ex) {
+                throw new CardTransportException(Reason.IO_ERROR, Delivery.NOT_SENT, "Session I/O thread is gone", ex);
+            }
+            try {
+                pending.get(properties.commandTimeout().toMillis(), TimeUnit.MILLISECONDS);
+                log.debug("PC/SC exclusive BEGIN on '{}'", readerName);
+            } catch (ExecutionException ex) {
+                String code = pcscCode(ex.getCause());
+                log.warn("beginExclusive on '{}' failed: {} (card reset, removed or handle invalid)", readerName, code);
+                throw new CardTransportException(Reason.IO_ERROR, Delivery.NOT_SENT,
+                        "Cannot obtain exclusive access to the card (" + code + ")", ex.getCause());
+            } catch (TimeoutException ex) {
+                pending.cancel(true);
+                log.warn("beginExclusive on '{}' timed out after {}: another PC/SC client holds the card",
+                        readerName, properties.commandTimeout());
+                throw new CardTransportException(Reason.READER_BUSY, Delivery.NOT_SENT,
+                        "Another program is using the card reader", ex);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new CardTransportException(Reason.IO_ERROR, Delivery.NOT_SENT,
+                        "Interrupted while waiting for exclusive access", ex);
+            }
+        }
+
+        /**
+         * Ends exclusive access with SCARD_LEAVE_CARD (no reset, applet stays selected). If that fails the
+         * transaction may still be held, so the session is closed (card reset) rather than left in that
+         * state; the next request then gets CARD_SESSION_NOT_FOUND / a transport error.
+         */
+        private void endExclusive() {
+            try {
+                io.submit(() -> {
+                    card.endExclusive();
+                    return null;
+                }).get(properties.commandTimeout().toMillis(), TimeUnit.MILLISECONDS);
+                log.debug("PC/SC exclusive END on '{}' (card left as is)", readerName);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                log.warn("Interrupted while ending exclusive access on '{}': closing the session", readerName);
+                close();
+            } catch (ExecutionException | TimeoutException | RuntimeException ex) {
+                Throwable cause = ex instanceof ExecutionException ? ex.getCause() : ex;
+                log.warn("endExclusive on '{}' failed: {}: closing the session", readerName, pcscCode(cause));
+                close();
+            }
+        }
+
+        @Override
         public ResponseApdu transmit(CommandApdu command) {
             if (closed.get()) {
-                throw new IllegalStateException("Session closed");
+                throw CardTransportException.notSent(Reason.IO_ERROR, "Card session is closed");
+            }
+            if (!inExclusive) {
+                throw new IllegalStateException("transmit() must run inside ApduSession.exclusive(...)");
             }
             CommandAPDU apdu = new CommandAPDU(command.toBytes());
             Callable<ResponseAPDU> exchange = () -> channel.transmit(apdu);
@@ -196,9 +309,10 @@ public class PcscApduTransport implements ApduTransport {
                 throw new CardTransportException(Reason.TIMEOUT, Delivery.POSSIBLY_DELIVERED,
                         "No response from card within " + properties.commandTimeout(), ex);
             } catch (ExecutionException ex) {
-                log.warn("APDU {} failed: {}", command, ex.getCause().getClass().getSimpleName());
+                String code = pcscCode(ex.getCause());
+                log.warn("APDU {} failed: {}", command, code);
                 throw new CardTransportException(Reason.IO_ERROR, Delivery.POSSIBLY_DELIVERED,
-                        "Card communication failed", ex.getCause());
+                        "Card communication failed (" + code + ")", ex.getCause());
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 throw new CardTransportException(Reason.IO_ERROR, Delivery.POSSIBLY_DELIVERED,
@@ -211,7 +325,10 @@ public class PcscApduTransport implements ApduTransport {
             return readerName;
         }
 
-        /** Ends exclusive access and resets the card (clears the applet PIN session), on the session thread. */
+        /**
+         * Ends the session: releases exclusive access if a failed unit left it held, then disconnects with
+         * reset, which clears the applet PIN session. Runs on the session thread.
+         */
         @Override
         public void close() {
             if (!closed.compareAndSet(false, true)) {
@@ -221,8 +338,8 @@ public class PcscApduTransport implements ApduTransport {
                 Future<?> done = io.submit(() -> {
                     try {
                         card.endExclusive();
-                    } catch (CardException | RuntimeException ignored) {
-                        // reset below releases it anyway
+                    } catch (CardException | RuntimeException notHeld) {
+                        // normal: exclusive access is only held inside a unit of work
                     }
                     disconnectQuietly(card);
                 });

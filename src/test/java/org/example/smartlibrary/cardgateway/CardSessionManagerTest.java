@@ -141,6 +141,58 @@ class CardSessionManagerTest {
         assertThat(transport.openSessionCount()).isZero();
     }
 
+    @Test
+    void eachUse_isOneExclusiveUnit_andNothingIsHeldBetweenRequests() {
+        transport.respond("9000").respond("01 03 05 0A1B2C3D4E5F6071 9000").respond("01 03 05 0A1B2C3D4E5F6071 9000");
+        String id = manager.open("admin");
+        assertThat(transport.exclusiveLog()).as("opening only connects").isEmpty();
+
+        // One request = SELECT + GET_STATUS in a single unit (like POST /card-sessions).
+        manager.use(id, "admin", (apdu, view) -> {
+            assertThat(transport.exclusiveHeld()).isTrue();
+            apdu.transmit(org.example.smartlibrary.cardgateway.codec.LibraryApdus.selectApplet());
+            return apdu.transmit(org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus());
+        });
+        assertThat(transport.exclusiveHeld()).as("released while the user thinks").isFalse();
+
+        clock.advance(Duration.ofSeconds(90));   // user waits; nothing is held
+        manager.use(id, "admin", (apdu, view) -> apdu.transmit(
+                org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus()));
+
+        assertThat(transport.exclusiveLog()).containsExactly("BEGIN", "APDU", "APDU", "END", "BEGIN", "APDU", "END");
+        assertThat(transport.openSessionCount()).as("same card handle, no reset between requests").isEqualTo(1);
+        assertThat(transport.exclusiveHeld()).isFalse();
+    }
+
+    @Test
+    void businessFailureInsideAUnit_stillEndsExclusive_andKeepsTheSession() {
+        String id = manager.open("admin");
+        assertThatThrownBy(() -> manager.use(id, "admin", (apdu, view) -> {
+            throw new BusinessException(ErrorCode.CARD_MISMATCH);
+        })).isInstanceOf(BusinessException.class);
+
+        assertThat(transport.exclusiveLog()).containsExactly("BEGIN", "END");
+        assertThat(transport.exclusiveHeld()).isFalse();
+        assertThat(transport.openSessionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void cardResetByAnotherProgramBetweenRequests_invalidatesTheSession_withoutSendingAnything() {
+        String id = manager.open("admin");
+        transport.failBeginExclusive(new CardTransportException(Reason.IO_ERROR, Delivery.NOT_SENT,
+                "Cannot obtain exclusive access to the card (SCARD_W_RESET_CARD)", null));
+
+        assertThatThrownBy(() -> manager.use(id, "admin", (apdu, view) -> apdu.transmit(
+                org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus())))
+                .isInstanceOf(CardTransportException.class)
+                .extracting(ex -> ((CardTransportException) ex).getDelivery()).isEqualTo(Delivery.NOT_SENT);
+
+        assertThat(transport.sentHex()).isEmpty();
+        assertThat(transport.allSessionsClosed()).as("PIN state is gone with the reset: never reuse").isTrue();
+        assertNotFound(() -> manager.use(id, "admin", (apdu, view) -> null));
+        manager.open("admin");   // reader free again
+    }
+
     private static void assertNotFound(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
         assertThatThrownBy(call).isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.CARD_SESSION_NOT_FOUND);

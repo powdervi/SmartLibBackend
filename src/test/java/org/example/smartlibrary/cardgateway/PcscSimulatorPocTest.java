@@ -35,12 +35,15 @@ class PcscSimulatorPocTest {
 
         ApduSession session = traced(transport.openSession());
         try {
-            gateway.selectApplet(session);
+            session.exclusive(() -> {
+                gateway.selectApplet(session);
+                return null;
+            });
             ChipStatus[] second = new ChipStatus[1];
             Throwable[] failure = new Throwable[1];
             Thread otherRequest = new Thread(() -> {
                 try {
-                    second[0] = gateway.readStatus(session);
+                    second[0] = session.exclusive(() -> gateway.readStatus(session));
                 } catch (Throwable t) {
                     failure[0] = t;
                 }
@@ -60,6 +63,11 @@ class PcscSimulatorPocTest {
     private static ApduSession traced(ApduSession inner) {
         HexFormat hex = HexFormat.of().withUpperCase();
         return new ApduSession() {
+            @Override
+            public <T> T exclusive(java.util.function.Supplier<T> work) {
+                return inner.exclusive(work);
+            }
+
             @Override
             public ResponseApdu transmit(CommandApdu command) {
                 String c = command.sensitive() ? "<sensitive>" : hex.formatHex(command.toBytes());
