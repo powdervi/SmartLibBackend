@@ -59,7 +59,7 @@ public class CardSessionService {
         String sessionId = CardErrors.translateRead(() -> sessions.open(username));
         boolean keep = false;
         try {
-            ChipStatus chip = CardErrors.translateRead(() -> sessions.use(sessionId, (apdu, view) -> {
+            ChipStatus chip = CardErrors.translateRead(() -> sessions.use(sessionId, username, (apdu, view) -> {
                 gateway.selectApplet(apdu);
                 ChipStatus status = gateway.readStatus(apdu);
                 view.bindCardUid(status.cardUid());
@@ -71,19 +71,19 @@ public class CardSessionService {
                         "Card in the reader is not card " + expected.get().getId());
             }
             keep = true;
-            return new CardSessionResponse(sessionId, sessions.readerName(sessionId), "CONNECTED",
-                    sessions.idleExpiresAt(sessionId), toResponse(chip, registered));
+            return new CardSessionResponse(sessionId, sessions.readerName(sessionId, username), "CONNECTED",
+                    sessions.idleExpiresAt(sessionId, username), toResponse(chip, registered));
         } finally {
             if (!keep) {
-                closeQuietly(sessionId);
+                closeQuietly(sessionId, username);
             }
         }
     }
 
-    public ChipStatusResponse status(String sessionId) {
+    public ChipStatusResponse status(String sessionId, String username) {
         ChipStatus chip;
         try {
-            chip = CardErrors.translateRead(() -> sessions.use(sessionId, (apdu, view) -> {
+            chip = CardErrors.translateRead(() -> sessions.use(sessionId, username, (apdu, view) -> {
                 ChipStatus status = gateway.readStatus(apdu);
                 if (view.cardUid() != null && !view.cardUid().equals(status.cardUid())) {
                     throw new CardSwappedException();
@@ -92,14 +92,14 @@ public class CardSessionService {
             }));
         } catch (CardSwappedException ex) {
             // A different chip behind the same session: anything bound to it (PIN state) is void.
-            closeQuietly(sessionId);
+            closeQuietly(sessionId, username);
             throw new BusinessException(ErrorCode.CARD_MISMATCH, "The card in the reader changed; open a new session");
         }
         return toResponse(chip, lookup(chip));
     }
 
-    public void close(String sessionId) {
-        sessions.close(sessionId);
+    public void close(String sessionId, String username) {
+        sessions.close(sessionId, username);
     }
 
     private Optional<Card> lookup(ChipStatus chip) {
@@ -115,9 +115,9 @@ public class CardSessionService {
                 registered.map(Card::getStudentId).orElse(null));
     }
 
-    private void closeQuietly(String sessionId) {
+    private void closeQuietly(String sessionId, String username) {
         try {
-            sessions.close(sessionId);
+            sessions.close(sessionId, username);
         } catch (BusinessException alreadyGone) {
             // closed by the manager after a transport failure
         }

@@ -22,7 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Card Reader before PIN (Master Spec §5.3 / §9.2). ADMIN only. No raw APDU endpoint is exposed.
+ * Card Reader before PIN (Master Spec §5.3 / §9.2). ADMIN only, and a session is usable only by the ADMIN who
+ * opened it (another caller gets 404 CARD_SESSION_NOT_FOUND). No raw APDU endpoint is exposed.
  * Every chip value returned was read from the card in this request; nothing is synthesised from MySQL.
  */
 @RestController
@@ -46,13 +47,15 @@ public class CardSessionController {
     }
 
     @GetMapping("/api/v1/card-sessions/{sessionId}/status")
-    public ApiResponse<ChipStatusResponse> status(@PathVariable String sessionId) {
-        return ApiResponse.of(cardSessionService.status(sessionId));
+    public ApiResponse<ChipStatusResponse> status(@PathVariable String sessionId,
+                                                @AuthenticationPrincipal UserDetails principal) {
+        return ApiResponse.of(cardSessionService.status(sessionId, principal.getUsername()));
     }
 
     @DeleteMapping("/api/v1/card-sessions/{sessionId}")
-    public ResponseEntity<Void> close(@PathVariable String sessionId) {
-        cardSessionService.close(sessionId);
+    public ResponseEntity<Void> close(@PathVariable String sessionId,
+                                      @AuthenticationPrincipal UserDetails principal) {
+        cardSessionService.close(sessionId, principal.getUsername());
         return ResponseEntity.noContent().build();
     }
 }

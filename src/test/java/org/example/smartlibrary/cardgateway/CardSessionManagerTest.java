@@ -33,13 +33,13 @@ class CardSessionManagerTest {
         transport.respond("9000").respond("9000");
         String id = manager.open("admin");
 
-        manager.use(id, (apdu, view) -> apdu.transmit(org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus()));
-        manager.use(id, (apdu, view) -> apdu.transmit(org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus()));
+        manager.use(id, "admin", (apdu, view) -> apdu.transmit(org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus()));
+        manager.use(id, "admin", (apdu, view) -> apdu.transmit(org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus()));
         assertThat(transport.openSessionCount()).isEqualTo(1);
 
-        manager.close(id);
+        manager.close(id, "admin");
         assertThat(transport.allSessionsClosed()).isTrue();
-        assertThatThrownBy(() -> manager.close(id)).isInstanceOf(BusinessException.class)
+        assertThatThrownBy(() -> manager.close(id, "admin")).isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.CARD_SESSION_NOT_FOUND);
     }
 
@@ -48,11 +48,11 @@ class CardSessionManagerTest {
         transport.failTransmit(new CardTransportException(Reason.TIMEOUT, Delivery.POSSIBLY_DELIVERED, "t", null));
         String id = manager.open("admin");
 
-        assertThatThrownBy(() -> manager.use(id, (apdu, view) -> apdu.transmit(
+        assertThatThrownBy(() -> manager.use(id, "admin", (apdu, view) -> apdu.transmit(
                 org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus())))
                 .isInstanceOf(CardTransportException.class);
         assertThat(transport.allSessionsClosed()).isTrue();
-        assertThatThrownBy(() -> manager.use(id, (apdu, view) -> null))
+        assertThatThrownBy(() -> manager.use(id, "admin", (apdu, view) -> null))
                 .isInstanceOf(BusinessException.class);
     }
 
@@ -66,7 +66,7 @@ class CardSessionManagerTest {
         clock.advance(Duration.ofSeconds(2));
         manager.closeIdleSessions();
         assertThat(transport.allSessionsClosed()).isTrue();
-        assertThatThrownBy(() -> manager.readerName(id)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> manager.readerName(id, "admin")).isInstanceOf(BusinessException.class);
     }
 
     @Test
@@ -81,10 +81,10 @@ class CardSessionManagerTest {
     void concurrentUseOfOneSession_isRejectedAsBusy() throws Exception {
         String id = manager.open("admin");
         AtomicReference<Throwable> second = new AtomicReference<>();
-        manager.use(id, (apdu, view) -> {
+        manager.use(id, "admin", (apdu, view) -> {
             Thread other = new Thread(() -> {
                 try {
-                    manager.use(id, (a, v) -> null);
+                    manager.use(id, "admin", (a, v) -> null);
                 } catch (Throwable ex) {
                     second.set(ex);
                 }
@@ -99,6 +99,51 @@ class CardSessionManagerTest {
         });
         assertThat(second.get()).isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.CARD_READER_BUSY);
+    }
+
+    @Test
+    void anotherPrincipal_cannotUseOrCloseTheSession_andItLooksMissing() {
+        transport.respond("9000");
+        String id = manager.open("admin-a");
+
+        assertNotFound(() -> manager.use(id, "admin-b", (apdu, view) -> apdu.transmit(
+                org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus())));
+        assertNotFound(() -> manager.close(id, "admin-b"));
+        assertNotFound(() -> manager.readerName(id, "admin-b"));
+        assertNotFound(() -> manager.idleExpiresAt(id, "admin-b"));
+        // Nothing reached the card and the owner's session is untouched.
+        assertThat(transport.sentHex()).isEmpty();
+        assertThat(transport.openSessionCount()).isEqualTo(1);
+        assertThat(transport.allSessionsClosed()).isFalse();
+
+        manager.use(id, "admin-a", (apdu, view) -> apdu.transmit(
+                org.example.smartlibrary.cardgateway.codec.LibraryApdus.getStatus()));
+        manager.close(id, "admin-a");
+        assertThat(transport.allSessionsClosed()).isTrue();
+    }
+
+    @Test
+    void foreignAccessDoesNotKeepAnIdleSessionAlive() {
+        String id = manager.open("admin-a");
+        clock.advance(Duration.ofSeconds(100));
+        assertNotFound(() -> manager.use(id, "admin-b", (apdu, view) -> null));
+
+        clock.advance(Duration.ofSeconds(21));
+        manager.closeIdleSessions();
+        assertThat(transport.allSessionsClosed()).isTrue();
+        // The reader is free again for anyone.
+        manager.open("admin-b");
+    }
+
+    @Test
+    void blankPrincipal_isRejected() {
+        assertThatThrownBy(() -> manager.open(" ")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(transport.openSessionCount()).isZero();
+    }
+
+    private static void assertNotFound(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.CARD_SESSION_NOT_FOUND);
     }
 
     static final class MutableClock extends Clock {

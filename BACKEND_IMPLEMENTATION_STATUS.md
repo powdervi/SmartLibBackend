@@ -2,6 +2,7 @@
 
 > Cập nhật: 2026-12-03. **Done** = có code; **Tested** = test tự động đã chạy pass; **Integrated** = đã chạy với Java Card Simulator thật qua Spring Boot.
 > Chi tiết kiến trúc/bảo mật: `BACKEND_IMPLEMENTATION_REPORT.md`. CardGateway: `CARD_GATEWAY_INTEGRATION_PLAN.md`. Báo cáo đồng bộ cho System Architect: `docs/handoffs/BACKEND_STATE_SYNC_REPORT.md` (03/12).
+> **M1 (03/12):** có Git local (baseline `e6dea7f`); BUG-02 (chủ sở hữu card-session) đã sửa; contract hiện hành `docs/contracts/REST_API_CONTRACT_CURRENT.md`; hướng dẫn Emulator `docs/guides/ANDROID_EMULATOR_BACKEND_SETUP.md`; kết quả `docs/handoffs/M1_BACKEND_RESULT.md`.
 > Đối chiếu với: Master Spec `SL-SPEC-001 v1.0` (repo Android), tài liệu Applet (`C:\SmartCard\The_Thu_Vien\docs`), `ANDROID_API_INVENTORY.md`.
 
 ## 1. Tóm tắt
@@ -14,7 +15,7 @@
 | CardGateway | Transport PC/SC, codec, StatusWordMapper, **card-session theo Spec §5.3**, SELECT → GET_STATUS: Done + Tested + **Integrated (JCIDE thật, qua REST)** |
 | Đã kết nối Simulator thật? | **CÓ, ở mức transport + CardGateway (2026-12-03).** `PcscSimulatorPocTest` chạy thật trên `JAVACOS Virtual Contact Reader 0`: SELECT `9000`, GET_STATUS 11 byte `00 03 05 00×8` + `9000`, gửi từ thread khác thread mở phiên. **REST `/card-sessions` cũng đã chạy với thẻ thật** (mục 3): POST/GET status/DELETE, reader busy, idle timeout, CARD_NOT_PRESENT, 401/403 |
 | Applet | 9 handler: **Oracle Simulator T=1 PASS** (101 APDU, theo Applet Agent). Trên JCIDE/JAVACOS mới chạy SELECT + GET_STATUS (qua Backend); các lệnh khác chưa |
-| Kết quả test | 03/12: `./mvnw test` **155 chạy — 147 pass, 0 fail, 8 skip** (8 test Simulator opt-in). `SMARTLIB_PCSC_IT=true ./mvnw test -Dtest='CardSession*SimulatorRestTest,PcscSimulatorPocTest'` **8/8 PASS với Simulator thật** |
+| Kết quả test | 03/12 (sau M1): `./mvnw test` **159 chạy — 151 pass, 0 fail, 8 skip** (8 test Simulator opt-in). `SMARTLIB_PCSC_IT=true ./mvnw test -Dtest='CardSession*SimulatorRestTest,PcscSimulatorPocTest'` **8/8 PASS với Simulator thật** |
 
 ## 2. API
 
@@ -34,8 +35,8 @@
 | `GET /api/v1/cards/{id}/operations` | ADMIN, STUDENT chủ thẻ | ✅ | ✅ | Spec ghi ADMIN — cần chốt có cho STUDENT không |
 | `GET /api/v1/virtual-readers` | ADMIN | ✅ | ✅ fake + chạy thật | Liệt kê reader PC/SC thật |
 | `POST /api/v1/card-sessions` | ADMIN | ✅ | ✅ fake + **Simulator thật** | SELECT + GET_STATUS; `{readerName?, cardId?}` |
-| `GET /api/v1/card-sessions/{id}/status` | ADMIN | ✅ | ✅ fake + **Simulator thật** | GET_STATUS trên cùng kết nối; phát hiện thẻ bị thay |
-| `DELETE /api/v1/card-sessions/{id}` | ADMIN | ✅ | ✅ fake + **Simulator thật** | Reset thẻ, giải phóng reader |
+| `GET /api/v1/card-sessions/{id}/status` | ADMIN (chỉ người mở phiên; người khác 404) | ✅ | ✅ fake + **Simulator thật** | GET_STATUS trên cùng kết nối; phát hiện thẻ bị thay |
+| `DELETE /api/v1/card-sessions/{id}` | ADMIN (chỉ người mở phiên; người khác 404) | ✅ | ✅ fake + **Simulator thật** | Reset thẻ, giải phóng reader |
 | verify-pin / profile / `POST /cards/issue` | — | ⏳ | — | Kế hoạch: plan §5; ISSUE_CARD có đề xuất chi tiết ở plan §4 nhưng **chưa triển khai** (chờ O-1, O-2) |
 | BORROW / RETURN / TOPUP / PAY_FINE / RENEW / GET_BORROWED / GET_HISTORY / GET_BALANCE | — | ⛔ | — | **Không triển khai**: Applet chưa có handler |
 

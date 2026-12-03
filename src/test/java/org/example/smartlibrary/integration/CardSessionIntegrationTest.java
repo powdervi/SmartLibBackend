@@ -99,6 +99,40 @@ class CardSessionIntegrationTest {
     }
 
     @Test
+    void anotherAdmin_cannotReadOrCloseTheSession_ownerKeepsIt_andCloseReleasesTheReader() throws Exception {
+        data.admin("cs-admin-b");
+        fake.respond("9000").respond("00 03 05 0000000000000000 9000")
+                .respond("00 03 05 0000000000000000 9000");
+        String body = mvc.perform(post("/api/v1/card-sessions").with(httpBasic(ADMIN, TestData.PASSWORD)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String sessionId = JsonMapper.builder().build().readTree(body).path("data").path("sessionId").asString();
+
+        mvc.perform(get("/api/v1/card-sessions/{id}/status", sessionId).with(httpBasic("cs-admin-b", TestData.PASSWORD)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("CARD_SESSION_NOT_FOUND"));
+        mvc.perform(delete("/api/v1/card-sessions/{id}", sessionId).with(httpBasic("cs-admin-b", TestData.PASSWORD)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("CARD_SESSION_NOT_FOUND"));
+        // Admin B also cannot take the reader while A holds it.
+        mvc.perform(post("/api/v1/card-sessions").with(httpBasic("cs-admin-b", TestData.PASSWORD)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CARD_READER_BUSY"));
+        assertThat(fake.sentHex()).containsExactly("00A4040006F04C49420001", "800400000B");
+        assertThat(fake.allSessionsClosed()).isFalse();
+
+        mvc.perform(get("/api/v1/card-sessions/{id}/status", sessionId).with(httpBasic(ADMIN, TestData.PASSWORD)))
+                .andExpect(status().isOk());
+        mvc.perform(delete("/api/v1/card-sessions/{id}", sessionId).with(httpBasic(ADMIN, TestData.PASSWORD)))
+                .andExpect(status().isNoContent());
+        assertThat(fake.allSessionsClosed()).isTrue();
+
+        fake.respond("9000").respond("00 03 05 0000000000000000 9000");
+        mvc.perform(post("/api/v1/card-sessions").with(httpBasic("cs-admin-b", TestData.PASSWORD)))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
     void blankCard_hasNoRegisteredRecord() throws Exception {
         fake.respond("9000").respond("00 03 05 0000000000000000 9000");
 

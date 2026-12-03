@@ -22,7 +22,8 @@ import java.util.function.BiFunction;
 /**
  * Owns open card sessions ("VirtualCardManager" in the Master Spec): opaque ids, one request at a time
  * per session, idle expiry, and invalidation after any transport failure (the card state is then
- * unknown, so the session must not be reused).
+ * unknown, so the session must not be reused). Each session belongs to the authenticated principal that
+ * opened it; any other caller, including another ADMIN, gets {@code CARD_SESSION_NOT_FOUND}.
  *
  * <p>Multi-card support (one independent virtual card per CardID) is NOT solved here: the JCIDE driver
  * exposes one virtual card per reader, see Master Spec §10 / OD-01.
@@ -46,20 +47,22 @@ public class CardSessionManager {
     }
 
     /** Connects to the card; the caller must {@link #close} the returned id if its first step fails. */
-    public String open(String openedBy) {
+    public String open(String owner) {
+        requireOwner(owner);
         ApduSession apdu = transport.openSession();
         String id = UUID.randomUUID().toString();
-        sessions.put(id, new CardSession(id, apdu, openedBy, clock.instant()));
-        log.info("Card session {} opened on '{}' by {}", id, apdu.readerName(), openedBy);
+        sessions.put(id, new CardSession(id, apdu, owner, clock.instant()));
+        log.info("Card session {} opened on '{}' by {}", id, apdu.readerName(), owner);
         return id;
     }
 
     /**
-     * Runs {@code work} with exclusive use of the session. A {@link CardTransportException} closes the
-     * session before propagating: after a lost response the applet state is unknown.
+     * Runs {@code work} with exclusive use of the session. Only the principal that opened the session may use it.
+     * A {@link CardTransportException} closes the session before propagating: after a lost response the applet
+     * state is unknown.
      */
-    public <T> T use(String sessionId, BiFunction<ApduSession, SessionView, T> work) {
-        CardSession session = require(sessionId);
+    public <T> T use(String sessionId, String caller, BiFunction<ApduSession, SessionView, T> work) {
+        CardSession session = require(sessionId, caller);
         acquire(session);
         try {
             if (!sessions.containsKey(sessionId)) {
@@ -76,17 +79,18 @@ public class CardSessionManager {
         }
     }
 
-    public void close(String sessionId) {
-        CardSession session = require(sessionId);
+    /** Closes the session (card reset, reader released). Only its owner may close it; idle expiry covers the rest. */
+    public void close(String sessionId, String caller) {
+        CardSession session = require(sessionId, caller);
         discard(session, "closed by client");
     }
 
-    public String readerName(String sessionId) {
-        return require(sessionId).apdu.readerName();
+    public String readerName(String sessionId, String caller) {
+        return require(sessionId, caller).apdu.readerName();
     }
 
-    public Instant idleExpiresAt(String sessionId) {
-        return require(sessionId).lastUsedAt.plus(properties.idleTimeout());
+    public Instant idleExpiresAt(String sessionId, String caller) {
+        return require(sessionId, caller).lastUsedAt.plus(properties.idleTimeout());
     }
 
     @Scheduled(fixedDelayString = "${app.card.session.sweep-interval:30s}")
@@ -114,12 +118,27 @@ public class CardSessionManager {
         return sessions.size();
     }
 
-    private CardSession require(String sessionId) {
+    /**
+     * A session owned by someone else is reported exactly like a missing one (404), so a caller cannot learn
+     * which session ids exist. The owner is the authenticated username that opened it.
+     */
+    private CardSession require(String sessionId, String caller) {
+        requireOwner(caller);
         CardSession session = sessionId == null ? null : sessions.get(sessionId);
         if (session == null) {
             throw new BusinessException(ErrorCode.CARD_SESSION_NOT_FOUND);
         }
+        if (!session.openedBy.equals(caller)) {
+            log.warn("Card session {} requested by {} but owned by another user: refused", session.id, caller);
+            throw new BusinessException(ErrorCode.CARD_SESSION_NOT_FOUND);
+        }
         return session;
+    }
+
+    private static void requireOwner(String principal) {
+        if (principal == null || principal.isBlank()) {
+            throw new IllegalArgumentException("An authenticated principal is required for card sessions");
+        }
     }
 
     private void acquire(CardSession session) {
