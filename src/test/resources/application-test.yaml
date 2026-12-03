@@ -1,0 +1,11 @@
+# Integration tests run against a dedicated MySQL schema, never the application database.
+# The schema is created from src/main/resources/smart_library_full.sql on first run (TestSchemaInitializer).
+spring:
+  datasource:
+    url: ${TEST_DB_URL:jdbc:mysql://localhost:3306/smart_library_test?createDatabaseIfNotExist=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD}
+
+logging:
+  level:
+    org.hibernate.SQL: DEBUG

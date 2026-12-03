@@ -1,0 +1,25 @@
+package org.example.smartlibrary.cardgateway.apdu;
+
+/** Meaning of a non-9000 status word (APDU Contract v1.0, section 4). */
+public enum CardRejection {
+    WRONG_SECRET,
+    AUTH_BLOCKED,
+    PIN_REQUIRED,
+    CONDITIONS_NOT_SATISFIED,
+    CARD_EXPIRED,
+    BORROW_LIMIT_REACHED,
+    DEBT_OVER_THRESHOLD,
+    OVERDUE_BOOK,
+    COPY_ALREADY_BORROWED,
+    BALANCE_LIMIT_EXCEEDED,
+    INVALID_DATA,
+    NOT_ENOUGH_MEMORY,
+    INVALID_P1P2,
+    DATA_NOT_FOUND,
+    APPLET_NOT_FOUND,
+    WRONG_LENGTH,
+    INS_NOT_SUPPORTED,
+    CLA_NOT_SUPPORTED,
+    CARD_INTERNAL_ERROR,
+    UNRECOGNIZED
+}
