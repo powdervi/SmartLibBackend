@@ -80,6 +80,18 @@ public class GlobalExceptionHandler {
         return ErrorResponses.entity(ErrorCode.METHOD_NOT_ALLOWED);
     }
 
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(
+            org.springframework.web.HttpMediaTypeNotSupportedException ex) {
+        return ErrorResponses.entity(ErrorCode.UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotAcceptable(
+            org.springframework.web.HttpMediaTypeNotAcceptableException ex) {
+        return ErrorResponses.entity(ErrorCode.NOT_ACCEPTABLE);
+    }
+
     /**
      * Last line of defence for races that slip past service-level checks (e.g. two requests inserting
      * the same unique value at the same time). The constraint name is logged, not returned.

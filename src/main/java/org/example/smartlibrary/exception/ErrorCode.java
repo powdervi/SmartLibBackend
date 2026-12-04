@@ -16,6 +16,8 @@ public enum ErrorCode {
     INVALID_SORT(HttpStatus.BAD_REQUEST, "Invalid sort parameter"),
     RESOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "Resource not found"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method not allowed"),
+    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported Content-Type for this endpoint"),
+    NOT_ACCEPTABLE(HttpStatus.NOT_ACCEPTABLE, "The requested response type is not available"),
     DATA_CONFLICT(HttpStatus.CONFLICT, "Request conflicts with existing data"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error"),
 
@@ -66,6 +68,14 @@ public enum ErrorCode {
     CARD_NOT_ACTIVE(HttpStatus.CONFLICT, "The card is not an issued, active card in the library records"),
     CARD_PIN_CHANGE_UNKNOWN(HttpStatus.BAD_GATEWAY,
             "The card may or may not have changed the PIN (no response); do not retry automatically"),
+    // M3: UNBLOCK, SET_INFO, SET_PHOTO, GET_PHOTO
+    CARD_PUK_INCORRECT(HttpStatus.UNPROCESSABLE_CONTENT, "Incorrect PUK"),
+    CARD_PHOTO_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The photo must be a JPEG of 1..3072 bytes"),
+    CARD_PHOTO_NOT_FOUND(HttpStatus.NOT_FOUND, "The card has no complete photo"),
+    CARD_WRITE_UNKNOWN(HttpStatus.BAD_GATEWAY,
+            "The card may or may not have applied the write (no response); do not retry automatically"),
+    CARD_WRITE_VERIFY_FAILED(HttpStatus.BAD_GATEWAY,
+            "The card accepted the write but reading it back does not match; check the card before retrying"),
 
     // Card reader / applet (CardGateway)
     CARD_READER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Card reader is not available"),

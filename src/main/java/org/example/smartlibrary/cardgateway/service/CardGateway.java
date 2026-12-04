@@ -61,6 +61,47 @@ public class CardGateway {
         }
     }
 
+    /**
+     * UNBLOCK (INS 2C): PUK + new PIN. Returns the status word (63Cx wrong PUK, 6983 PUK exhausted / destroyed, 6A80/6700
+     * format) so the caller can journal it. A transport exception means no status word. Never resent.
+     */
+    public int unblock(ApduSession session, CardSecret puk, CardSecret newPin) {
+        CommandApdu command = LibraryApdus.unblock(puk, newPin);
+        try {
+            return session.transmit(command).sw();
+        } finally {
+            command.wipe();
+        }
+    }
+
+    /** SET_INFO (INS 31), 84 bytes. Returns the status word; needs a verified PIN (else 6982). Never resent. */
+    public int setInfo(ApduSession session, String fullName, java.time.LocalDate birthDate, String classDepartment) {
+        CommandApdu command = LibraryApdus.setInfo(fullName, birthDate, classDepartment);
+        try {
+            return session.transmit(command).sw();
+        } finally {
+            command.wipe();
+        }
+    }
+
+    /** SET_PHOTO (INS 33) for one block. Returns the status word. Blocks must be sent 0, 1, 2, ... in one upload. */
+    public int setPhotoBlock(ApduSession session, int index, byte[] block) {
+        CommandApdu command = LibraryApdus.setPhotoBlock(index, block);
+        try {
+            return session.transmit(command).sw();
+        } finally {
+            command.wipe();
+        }
+    }
+
+    /**
+     * GET_PHOTO (INS 32) for one block: up to 240 bytes of {@code [imageLength:2][jpeg]}. Throws
+     * {@link org.example.smartlibrary.cardgateway.apdu.CardCommandException} on non-9000 (6A88 = no photo, 6982 = PIN).
+     */
+    public byte[] readPhotoBlock(ApduSession session, int index) {
+        return StatusWordMapper.requireSuccess("GET_PHOTO", session.transmit(LibraryApdus.getPhotoBlock(index))).data();
+    }
+
     /** GET_INFO (INS 30): the 100-byte profile; the card answers 6982 unless the PIN was verified on this session. */
     public CardProfile readProfile(ApduSession session) {
         return LibraryApdus.decodeProfile(

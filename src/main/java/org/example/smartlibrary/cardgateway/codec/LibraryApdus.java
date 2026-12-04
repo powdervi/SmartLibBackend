@@ -3,6 +3,7 @@ package org.example.smartlibrary.cardgateway.codec;
 import org.example.smartlibrary.cardgateway.apdu.CommandApdu;
 import org.example.smartlibrary.cardgateway.apdu.ResponseApdu;
 
+import java.time.LocalDate;
 import java.util.HexFormat;
 
 /**
@@ -23,10 +24,19 @@ public final class LibraryApdus {
     static final int INS_GET_STATUS = 0x04;
     static final int INS_VERIFY_PIN = 0x20;
     static final int INS_CHANGE_PIN = 0x24;
+    static final int INS_UNBLOCK = 0x2C;
+    static final int INS_SET_INFO = 0x31;
+    static final int INS_GET_PHOTO = 0x32;
+    static final int INS_SET_PHOTO = 0x33;
     static final int INS_GET_INFO = 0x30;
 
     static final int GET_STATUS_LENGTH = 11;
     static final int ISSUE_CARD_LENGTH = 131;
+    /** SET_INFO data: fullName 48 + birthDate BCD 4 + classDepartment 32 (profile bytes 12..95). */
+    public static final int SET_INFO_LENGTH = 84;
+    /** Photo transfer block (P1P2 = block index 0..12). */
+    public static final int PHOTO_BLOCK_LENGTH = 240;
+    public static final int PHOTO_MAX_BLOCK_INDEX = 12;
     private static final int CARD_ID_LENGTH = 8;
     private static final int PIN_SLOT_LENGTH = 6;
 
@@ -68,6 +78,59 @@ public final class LibraryApdus {
             return CommandApdu.withSensitiveData(CLA_LIB, INS_CHANGE_PIN, 0x00, 0x00, data, null);
         } finally {
             java.util.Arrays.fill(data, (byte) 0);
+        }
+    }
+
+    /**
+     * {@code 80 2C 00 00 Lc [PUK:8][newLen:1][newPin:4..6]}, Lc = 13..15. Sensitive (PUK + PIN); wipe after sending.
+     * No PIN session needed; success ends the PIN session on the card.
+     */
+    public static CommandApdu unblock(CardSecret puk, CardSecret newPin) {
+        byte[] data = new byte[puk.length() + 1 + newPin.length()];
+        puk.copyTo(data, 0);
+        data[puk.length()] = (byte) newPin.length();
+        newPin.copyTo(data, puk.length() + 1);
+        try {
+            return CommandApdu.withSensitiveData(CLA_LIB, INS_UNBLOCK, 0x00, 0x00, data, null);
+        } finally {
+            java.util.Arrays.fill(data, (byte) 0);
+        }
+    }
+
+    /**
+     * {@code 80 31 00 00 54 [fullName:48 UTF-8][birthDate:4 BCD][classDepartment:32 UTF-8]}: replaces profile bytes 12..95;
+     * studentCode, CardID and expiry are not part of the command. Personal data: sensitive.
+     */
+    public static CommandApdu setInfo(String fullName, LocalDate birthDate, String classDepartment) {
+        byte[] data = new byte[SET_INFO_LENGTH];
+        BinaryFields.putUtf8Truncated(data, 0, 48, fullName);
+        BinaryFields.putBcdDate(data, 48, birthDate);
+        BinaryFields.putUtf8Truncated(data, 52, 32, classDepartment);
+        try {
+            return CommandApdu.withSensitiveData(CLA_LIB, INS_SET_INFO, 0x00, 0x00, data, null);
+        } finally {
+            java.util.Arrays.fill(data, (byte) 0);
+        }
+    }
+
+    /** {@code 80 33 P1 P2 Lc block}: P1P2 = block index (BE). Block 0 starts with the 2-byte image length. Sensitive. */
+    public static CommandApdu setPhotoBlock(int index, byte[] block) {
+        requirePhotoIndex(index);
+        if (block.length < 1 || block.length > PHOTO_BLOCK_LENGTH) {
+            throw new IllegalArgumentException("Photo block must be 1.." + PHOTO_BLOCK_LENGTH + " bytes");
+        }
+        return CommandApdu.withSensitiveData(CLA_LIB, INS_SET_PHOTO, (index >> 8) & 0xFF, index & 0xFF, block, null);
+    }
+
+    /** {@code 80 32 P1 P2 F0}: read up to 240 bytes of {@code [imageLength:2][jpeg]} at block {@code index}. */
+    public static CommandApdu getPhotoBlock(int index) {
+        requirePhotoIndex(index);
+        return CommandApdu.of(CLA_LIB, INS_GET_PHOTO, (index >> 8) & 0xFF, index & 0xFF, PHOTO_BLOCK_LENGTH);
+    }
+
+    private static void requirePhotoIndex(int index) {
+        if (index < 0 || index > PHOTO_MAX_BLOCK_INDEX) {
+            throw new IllegalArgumentException("Photo block index must be 0.." + PHOTO_MAX_BLOCK_INDEX);
         }
     }
 

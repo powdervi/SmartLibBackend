@@ -60,6 +60,30 @@ class LibraryApdusTest {
     }
 
     @Test
+    void unblock_matchesContractVector_andIsSensitive() {
+        CommandApdu apdu = LibraryApdus.unblock(CardSecret.puk("87654321".toCharArray()), CardSecret.pin("5678".toCharArray()));
+        assertThat(hex(apdu)).isEqualTo("802C00000D38373635343332310435363738");   // APDU Contract v1.0 vector
+        assertThat(apdu.sensitive()).isTrue();
+        assertThat(apdu.toString()).doesNotContain("3837363534333231");
+    }
+
+    @Test
+    void setInfo_is84Bytes_andPhotoBlocksUseP1P2Index() {
+        CommandApdu info = LibraryApdus.setInfo("A", java.time.LocalDate.of(2004, 5, 25), null);
+        assertThat(hex(info)).startsWith("8031000054").hasSize(10 + 2 * 84);
+        assertThat(hex(info).substring(10)).isEqualTo("41" + "00".repeat(47) + "20040525" + "00".repeat(32));
+        assertThat(info.sensitive()).isTrue();
+        assertThat(hex(LibraryApdus.getPhotoBlock(0))).isEqualTo("80320000F0");   // APDU Contract v1.0 vector
+        assertThat(hex(LibraryApdus.getPhotoBlock(12))).isEqualTo("8032000CF0");
+        assertThat(hex(LibraryApdus.setPhotoBlock(12, new byte[]{1, 2}))).isEqualTo("8033000C020102");
+        assertThat(LibraryApdus.setPhotoBlock(0, new byte[]{1}).sensitive()).isTrue();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> LibraryApdus.getPhotoBlock(13))
+                .isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> LibraryApdus.setPhotoBlock(0, new byte[241]))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void getInfo_matchesContractVector() {
         assertThat(hex(LibraryApdus.getInfo())).isEqualTo("8030000064");
     }
