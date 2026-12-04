@@ -61,6 +61,11 @@ public enum ErrorCode {
     CARD_PIN_BLOCKED(HttpStatus.CONFLICT, "The card PIN is blocked; it must be unblocked with the PUK"),
     CARD_DESTROYED(HttpStatus.CONFLICT, "The card is destroyed (PUK tries exhausted)"),
     CARD_PIN_NOT_VERIFIED(HttpStatus.CONFLICT, "Verify the card PIN in this card session first"),
+    // Card PIN change (M3-PIN)
+    CARD_NOT_REGISTERED(HttpStatus.CONFLICT, "The card in the reader has no record in the library database"),
+    CARD_NOT_ACTIVE(HttpStatus.CONFLICT, "The card is not an issued, active card in the library records"),
+    CARD_PIN_CHANGE_UNKNOWN(HttpStatus.BAD_GATEWAY,
+            "The card may or may not have changed the PIN (no response); do not retry automatically"),
 
     // Card reader / applet (CardGateway)
     CARD_READER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Card reader is not available"),

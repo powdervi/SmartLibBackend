@@ -44,6 +44,22 @@ class LibraryApdusTest {
     }
 
     @Test
+    void changePin_matchesContractVector_andIsSensitive() {
+        CommandApdu apdu = LibraryApdus.changePin(CardSecret.pin("1234".toCharArray()), CardSecret.pin("5678".toCharArray()));
+        assertThat(hex(apdu)).isEqualTo("802400000A04313233340435363738");   // APDU Contract v1.0 vector
+        assertThat(apdu.sensitive()).isTrue();
+        assertThat(apdu.toString()).doesNotContain("31323334").doesNotContain("35363738");
+        apdu.wipe();
+        assertThat(hex(apdu)).isEqualTo("802400000A" + "00".repeat(10));
+    }
+
+    @Test
+    void changePin_sixDigitPins_lcIs14() {
+        CommandApdu apdu = LibraryApdus.changePin(CardSecret.pin("123456".toCharArray()), CardSecret.pin("654321".toCharArray()));
+        assertThat(hex(apdu)).isEqualTo("802400000E" + "06313233343536" + "06363534333231");
+    }
+
+    @Test
     void getInfo_matchesContractVector() {
         assertThat(hex(LibraryApdus.getInfo())).isEqualTo("8030000064");
     }

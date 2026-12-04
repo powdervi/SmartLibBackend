@@ -4,6 +4,8 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.example.smartlibrary.cardgateway.dto.CardProfileResponse;
 import org.example.smartlibrary.cardgateway.dto.CardSessionResponse;
+import org.example.smartlibrary.cardgateway.dto.ChangePinRequest;
+import org.example.smartlibrary.cardgateway.dto.ChangePinResponse;
 import org.example.smartlibrary.cardgateway.dto.ChipStatusResponse;
 import org.example.smartlibrary.cardgateway.dto.OpenCardSessionRequest;
 import org.example.smartlibrary.cardgateway.dto.VerifyPinRequest;
@@ -68,6 +70,18 @@ public class CardSessionController {
                                                     @Valid @RequestBody VerifyPinRequest request,
                                                     @AuthenticationPrincipal UserDetails principal) {
         return ApiResponse.of(cardSessionService.verifyPin(sessionId, principal.getUsername(), request.pin()));
+    }
+
+    /**
+     * CHANGE_PIN on the session's card (M3-PIN): VERIFY_PIN(oldPin) then CHANGE_PIN in one exclusive unit. ADMIN only,
+     * session owner only. Changes the card PIN, never the Android login password. 200 only when the card answered 9000.
+     */
+    @PostMapping("/api/v1/card-sessions/{sessionId}/change-pin")
+    public ApiResponse<ChangePinResponse> changePin(@PathVariable String sessionId,
+                                                    @Valid @RequestBody ChangePinRequest request,
+                                                    @AuthenticationPrincipal UserDetails principal) {
+        return ApiResponse.of(cardSessionService.changePin(sessionId, principal.getUsername(), request.oldPin(),
+                request.newPin()));
     }
 
     /** GET_INFO, only after VERIFY_PIN succeeded on this same session; the profile is read from the chip now. */

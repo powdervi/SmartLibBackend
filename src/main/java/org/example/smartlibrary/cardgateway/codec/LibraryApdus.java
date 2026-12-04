@@ -22,6 +22,7 @@ public final class LibraryApdus {
     static final int INS_ISSUE_CARD = 0x01;
     static final int INS_GET_STATUS = 0x04;
     static final int INS_VERIFY_PIN = 0x20;
+    static final int INS_CHANGE_PIN = 0x24;
     static final int INS_GET_INFO = 0x30;
 
     static final int GET_STATUS_LENGTH = 11;
@@ -48,6 +49,23 @@ public final class LibraryApdus {
         pin.copyTo(data, 0);
         try {
             return CommandApdu.withSensitiveData(CLA_LIB, INS_VERIFY_PIN, 0x00, 0x00, data, null);
+        } finally {
+            java.util.Arrays.fill(data, (byte) 0);
+        }
+    }
+
+    /**
+     * {@code 80 24 00 00 Lc [oldLen:1][oldPin:4..6][newLen:1][newPin:4..6]}, Lc = 10..14. Sensitive: carries both PINs;
+     * call {@link CommandApdu#wipe()} after sending. The applet requires a verified PIN session (else 6982).
+     */
+    public static CommandApdu changePin(CardSecret oldPin, CardSecret newPin) {
+        byte[] data = new byte[2 + oldPin.length() + newPin.length()];
+        data[0] = (byte) oldPin.length();
+        oldPin.copyTo(data, 1);
+        data[1 + oldPin.length()] = (byte) newPin.length();
+        newPin.copyTo(data, 2 + oldPin.length());
+        try {
+            return CommandApdu.withSensitiveData(CLA_LIB, INS_CHANGE_PIN, 0x00, 0x00, data, null);
         } finally {
             java.util.Arrays.fill(data, (byte) 0);
         }

@@ -46,6 +46,21 @@ public class CardGateway {
         }
     }
 
+    /**
+     * CHANGE_PIN (INS 24). Returns the status word instead of throwing, so the caller can tell a refusal (PIN unchanged:
+     * the applet changes it in one transaction) from a lost response. A
+     * {@link org.example.smartlibrary.cardgateway.transport.CardTransportException} means no status word: with
+     * {@code POSSIBLY_DELIVERED} the PIN may already be the new one. Never resent and never probed with VERIFY_PIN.
+     */
+    public int changePin(ApduSession session, CardSecret oldPin, CardSecret newPin) {
+        CommandApdu command = LibraryApdus.changePin(oldPin, newPin);
+        try {
+            return session.transmit(command).sw();
+        } finally {
+            command.wipe();
+        }
+    }
+
     /** GET_INFO (INS 30): the 100-byte profile; the card answers 6982 unless the PIN was verified on this session. */
     public CardProfile readProfile(ApduSession session) {
         return LibraryApdus.decodeProfile(
